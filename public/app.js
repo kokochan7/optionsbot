@@ -4,6 +4,7 @@
   let currentState = null;
   let toastTimer = null;
   let cycleBusy = false;
+  let configDirty = false;
 
   const $ = (id) => document.getElementById(id);
 
@@ -323,6 +324,7 @@
     $("cfg-max-spreads").value = cfg.max_open_spreads;
     $("cfg-max-risk-pct").value = cfg.max_risk_per_trade_pct;
     $("cfg-max-bp-pct").value = cfg.max_buying_power_pct;
+    $("cfg-daily-loss").value = cfg.daily_loss_limit_pct;
     $("cfg-kelly").value = cfg.kelly_fraction;
     $("cfg-walk-step").value = cfg.order_walk_step;
     $("cfg-walk-max").value = cfg.max_walk_attempts;
@@ -466,7 +468,11 @@
     renderVrpScanner(state);
     renderActiveSpreads(state);
     renderClosedLedger(state);
-    renderConfigForm(state.config);
+    const formEl = $("config-form");
+    const isEditingForm = formEl && formEl.contains(document.activeElement);
+    if (!configDirty && !isEditingForm) {
+      renderConfigForm(state.config);
+    }
     renderAuditLogs(state);
     renderChecklist(state);
 
@@ -612,6 +618,13 @@
     }
   });
 
+  $("config-form").addEventListener("input", () => {
+    configDirty = true;
+  });
+  $("config-form").addEventListener("change", () => {
+    configDirty = true;
+  });
+
   $("config-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const underlyings = $("cfg-underlyings")
@@ -635,6 +648,7 @@
       max_open_spreads: Number($("cfg-max-spreads").value),
       max_risk_per_trade_pct: Number($("cfg-max-risk-pct").value),
       max_buying_power_pct: Number($("cfg-max-bp-pct").value),
+      daily_loss_limit_pct: Number($("cfg-daily-loss").value),
       kelly_fraction: Number($("cfg-kelly").value),
       order_walk_step: Number($("cfg-walk-step").value),
       max_walk_attempts: Number($("cfg-walk-max").value),
@@ -642,6 +656,7 @@
 
     try {
       await api("/api/config", { method: "POST", body: JSON.stringify(payload) });
+      configDirty = false;
       showToast("Strategy parameters saved");
       await loadState();
     } catch (err) {
@@ -653,6 +668,7 @@
     if (!confirm("Reset all VRP strategy parameters back to original defaults?")) return;
     try {
       await api("/api/config/reset", { method: "POST" });
+      configDirty = false;
       showToast("Parameters reset to defaults");
       await loadState();
     } catch (err) {

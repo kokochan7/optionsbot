@@ -16,9 +16,9 @@
     "run_worker_first": ["/api/*"]
   },
 
-  // Runs every 5 minutes during US regular market hours (Mon-Fri, 13:00-20:55 UTC)
+  // Runs every 5 minutes during US regular market hours (Mon-Fri, covers both EDT & EST)
   "triggers": {
-    "crons": ["*/5 13-20 * * 1-5"]
+    "crons": ["*/5 13-21 * * 1-5"]
   },
 
   // Replace database_id with the ID returned by: npx wrangler d1 create optionsbot-db

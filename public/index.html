@@ -295,6 +295,11 @@
               </label>
 
               <label class="field">
+                <span>Daily Loss Limit (%)</span>
+                <input id="cfg-daily-loss" name="daily_loss_limit_pct" type="number" min="0.01" max="0.20" step="0.005" required />
+              </label>
+
+              <label class="field">
                 <span>Kelly Multiplier</span>
                 <input id="cfg-kelly" name="kelly_fraction" type="number" min="0.05" max="0.50" step="0.05" required />
               </label>
@@ -386,7 +391,7 @@
     </main>
 
     <footer class="app-footer">
-      <span id="app-version" class="mono">OptionsBot v0.3.0 · Worker API</span>
+      <span id="app-version" class="mono">OptionsBot v0.3.1 · Worker API</span>
       <span id="app-synced-at" class="mono">Auto-refresh 60s · Synced --</span>
     </footer>
   </div>

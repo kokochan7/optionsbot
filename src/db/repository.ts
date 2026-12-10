@@ -556,10 +556,26 @@ export async function recordVrpSnapshots(
   db: D1Database,
   brokerMode: BrokerMode,
   ts: string,
-  snapshots: UnderlyingSnapshot[]
-): Promise<void> {
-  if (snapshots.length === 0) return;
+  snapshots: UnderlyingSnapshot[],
+  minIntervalMinutes = 15
+): Promise<boolean> {
+  if (snapshots.length === 0) return false;
   await ensureSchema(db);
+
+  // Throttle repeated manual clicks so vrp_history stays lean and unbiased
+  if (minIntervalMinutes > 0 && brokerMode !== "simulator") {
+    const latest = await db
+      .prepare("SELECT ts FROM vrp_history WHERE broker_mode = ? ORDER BY id DESC LIMIT 1")
+      .bind(brokerMode)
+      .first<{ ts: string }>();
+    if (latest?.ts) {
+      const elapsedMs = Date.parse(ts) - Date.parse(latest.ts);
+      if (elapsedMs >= 0 && elapsedMs < minIntervalMinutes * 60_000) {
+        return false;
+      }
+    }
+  }
+
   const stmts = snapshots.map((u) =>
     db
       .prepare(
@@ -569,6 +585,7 @@ export async function recordVrpSnapshots(
       .bind(ts, brokerMode, u.symbol, u.spot, u.iv, u.rv20, u.vrp_edge, u.iv_rank)
   );
   await db.batch(stmts);
+  return true;
 }
 
 export async function listVrpHistory(
@@ -600,7 +617,7 @@ export async function countVrpHistory(
 
 /**
  * Replaces proxy IV Rank with real historical IV Rank once D1 has collected
- * at least 10 observations for a symbol: IVR = (iv - minIv) / (maxIv - minIv) * 100.
+ * observations across at least 10 distinct calendar days for a symbol.
  */
 export async function enrichSnapshotsWithHistoricalIvRank(
   db: D1Database,
@@ -613,22 +630,22 @@ export async function enrichSnapshotsWithHistoricalIvRank(
   await ensureSchema(db);
   const statsRes = await db
     .prepare(
-      `SELECT symbol, COUNT(*) AS cnt, MIN(iv) AS min_iv, MAX(iv) AS max_iv
+      `SELECT symbol, COUNT(DISTINCT substr(ts, 1, 10)) AS days_cnt, MIN(iv) AS min_iv, MAX(iv) AS max_iv
        FROM vrp_history
        WHERE broker_mode = ?
        GROUP BY symbol`
     )
     .bind(brokerMode)
-    .all<{ symbol: string; cnt: number; min_iv: number; max_iv: number }>();
+    .all<{ symbol: string; days_cnt: number; min_iv: number; max_iv: number }>();
 
-  const bySym = new Map<string, { cnt: number; min_iv: number; max_iv: number }>();
+  const bySym = new Map<string, { days_cnt: number; min_iv: number; max_iv: number }>();
   for (const r of statsRes.results ?? []) {
     bySym.set(r.symbol, r);
   }
 
   return snapshots.map((u) => {
     const st = bySym.get(u.symbol);
-    if (!st || Number(st.cnt) < 10) return u;
+    if (!st || Number(st.days_cnt) < 10) return u;
     const minIv = Math.min(Number(st.min_iv), u.iv);
     const maxIv = Math.max(Number(st.max_iv), u.iv);
     const span = maxIv - minIv;
@@ -647,4 +664,31 @@ export async function enrichSnapshotsWithHistoricalIvRank(
       reason,
     };
   });
+}
+
+/** Earliest recorded equity for today (UTC date prefix) to enforce daily_loss_limit_pct. */
+export async function getDayStartEquity(
+  db: D1Database,
+  brokerMode: BrokerMode,
+  todayPrefix: string
+): Promise<number | null> {
+  await ensureSchema(db);
+  const row = await db
+    .prepare(
+      "SELECT equity FROM equity_snapshots WHERE broker_mode = ? AND ts LIKE ? ORDER BY id ASC LIMIT 1"
+    )
+    .bind(brokerMode, `${todayPrefix}%`)
+    .first<{ equity: number }>();
+  return row ? Number(row.equity) : null;
+}
+
+/** Keeps audit_logs bounded so D1 reads stay fast over long-running deployments. */
+export async function pruneAuditLogs(db: D1Database, keep = 1500): Promise<void> {
+  await ensureSchema(db);
+  await db
+    .prepare(
+      "DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT ?)"
+    )
+    .bind(keep)
+    .run();
 }

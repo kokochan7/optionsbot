@@ -248,6 +248,7 @@ export class TradierBroker implements BrokerAdapter {
     net_gamma: number;
     net_theta: number;
     net_vega: number;
+    stale?: boolean;
   }> {
     const legSymbols = [
       spread.short_put_symbol,
@@ -278,13 +279,17 @@ export class TradierBroker implements BrokerAdapter {
     const bySym = new Map<string, Record<string, unknown>>();
     for (const q of list) bySym.set(String(q.symbol), q);
 
+    let missingQuote = false;
     const legMid = (sym: string | null) => {
       if (!sym) return { mid: 0, delta: 0, gamma: 0, theta: 0, vega: 0 };
       const q = bySym.get(sym);
-      if (!q) return { mid: 0, delta: 0, gamma: 0, theta: 0, vega: 0 };
+      const bid = Number(q?.bid ?? 0);
+      const ask = Number(q?.ask ?? 0);
+      if (!q || ask <= 0) {
+        missingQuote = true;
+        return { mid: 0, delta: 0, gamma: 0, theta: 0, vega: 0 };
+      }
       const g = (q.greeks ?? {}) as Record<string, unknown>;
-      const bid = Number(q.bid ?? 0);
-      const ask = Number(q.ask ?? 0);
       return {
         mid: (bid + ask) / 2,
         delta: Number(g.delta ?? 0),
@@ -299,6 +304,18 @@ export class TradierBroker implements BrokerAdapter {
     const sc = legMid(spread.short_call_symbol);
     const lc = legMid(spread.long_call_symbol);
 
+    if (missingQuote) {
+      return {
+        current_mark: spread.current_mark,
+        dte,
+        net_delta: spread.net_delta,
+        net_gamma: spread.net_gamma,
+        net_theta: spread.net_theta,
+        net_vega: spread.net_vega,
+        stale: true,
+      };
+    }
+
     const mark = roundCents(
       Math.max(0.01, Math.min(spread.width, sp.mid - lp.mid + (sc.mid - lc.mid)))
     );
@@ -311,6 +328,7 @@ export class TradierBroker implements BrokerAdapter {
       net_gamma: Number(((-sp.gamma + lp.gamma - sc.gamma + lc.gamma) * mult).toFixed(3)),
       net_theta: Number(((-sp.theta + lp.theta - sc.theta + lc.theta) * mult).toFixed(2)),
       net_vega: Number(((-sp.vega + lp.vega - sc.vega + lc.vega) * mult).toFixed(2)),
+      stale: false,
     };
   }
 

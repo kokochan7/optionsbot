@@ -3,9 +3,11 @@ import {
   addAuditLog,
   enrichSnapshotsWithHistoricalIvRank,
   getConfig,
+  getDayStartEquity,
   getSpreadById,
   listSpreads,
   listWorkingOrders,
+  pruneAuditLogs,
   recordEquitySnapshot,
   recordVrpSnapshots,
   upsertSpread,
@@ -356,23 +358,31 @@ export async function runVrpCycle(
     };
   }
 
-  // STEP 1: Process active working orders (stateless limit-order walker)
+  // STEP 1: Process active working orders in parallel (stateless limit-order walker)
   const workingOrders = await listWorkingOrders(env.DB, true);
-  for (const ord of workingOrders) {
-    const spread = await getSpreadById(env.DB, ord.spread_id);
-    if (!spread || spread.broker_mode !== broker.mode) continue;
+  const orderContexts = (
+    await Promise.all(
+      workingOrders.map(async (ord) => {
+        const spread = await getSpreadById(env.DB, ord.spread_id);
+        if (!spread || spread.broker_mode !== broker.mode) return null;
+        const status = await broker.getOrderStatus(
+          ord.broker_order_id,
+          ord.limit_price,
+          ord.natural_price,
+          ord.side
+        );
+        return { ord, spread, status };
+      })
+    )
+  ).filter((x): x is NonNullable<typeof x> => x !== null);
 
-    const status = await broker.getOrderStatus(
-      ord.broker_order_id,
-      ord.limit_price,
-      ord.natural_price,
-      ord.side
-    );
+  for (const { ord, spread, status } of orderContexts) {
     const now = new Date().toISOString();
 
     if (status.status === "filled") {
       ordersFilled++;
-      const fillPrice = status.fill_price ?? ord.limit_price;
+      const fillPrice =
+        status.fill_price && status.fill_price > 0 ? status.fill_price : ord.limit_price;
       await upsertWorkingOrder(env.DB, { ...ord, status: "filled", updated_at: now });
 
       if (ord.side === "open") {
@@ -496,7 +506,8 @@ export async function runVrpCycle(
 
     if (replaced.status === "filled") {
       ordersFilled++;
-      const fillPrice = replaced.fill_price ?? nextPrice;
+      const fillPrice =
+        replaced.fill_price && replaced.fill_price > 0 ? replaced.fill_price : nextPrice;
       if (ord.side === "open") {
         const mark = await broker.markSpread(spread);
         await upsertSpread(env.DB, {
@@ -533,13 +544,60 @@ export async function runVrpCycle(
     }
   }
 
-  // STEP 2: Mark all open spreads & run automated exits (even if bot_enabled is paused,
-  // pin-risk & stop-loss protection still monitor open risk!)
+  // STEP 2: Reconcile broker positions, mark all open spreads in parallel & evaluate exits
   let allSpreads = await listSpreads(env.DB, broker.mode, 100);
   const openSpreads = allSpreads.filter((s) => s.status === "open");
+  const brokerOpenSymbols =
+    openSpreads.length > 0 && broker.getOpenOptionSymbols
+      ? await broker.getOpenOptionSymbols()
+      : null;
 
+  const activeForMark: SpreadRecord[] = [];
   for (const spread of openSpreads) {
-    const mark = await broker.markSpread(spread);
+    if (brokerOpenSymbols) {
+      const legs = [
+        spread.short_put_symbol,
+        spread.long_put_symbol,
+        spread.short_call_symbol,
+        spread.long_call_symbol,
+      ].filter((s): s is string => Boolean(s));
+      const anyLegOpen = legs.some((sym) => brokerOpenSymbols.has(sym));
+      if (legs.length > 0 && !anyLegOpen) {
+        const now = new Date().toISOString();
+        await upsertSpread(env.DB, {
+          ...spread,
+          unrealized_pnl: 0,
+          net_delta: 0,
+          net_gamma: 0,
+          net_theta: 0,
+          net_vega: 0,
+          status: "closed",
+          close_reason: "Reconciled: closed externally at broker",
+          closed_at: now,
+          updated_at: now,
+        });
+        positionsClosed++;
+        await addAuditLog(
+          env.DB,
+          "WARN",
+          "RECONCILE",
+          `Marked ${spread.underlying} spread ${spread.id} closed (no open legs found at broker)`,
+          { spread_id: spread.id }
+        );
+        continue;
+      }
+    }
+    activeForMark.push(spread);
+  }
+
+  const markedSpreads = await Promise.all(
+    activeForMark.map(async (spread) => ({
+      spread,
+      mark: await broker.markSpread(spread),
+    }))
+  );
+
+  for (const { spread, mark } of markedSpreads) {
     const unrealized = roundCents(
       (spread.entry_credit - mark.current_mark) * 100 * spread.quantity
     );
@@ -568,6 +626,9 @@ export async function runVrpCycle(
     let exitReason: string | null = null;
     if (mark.dte <= 1) {
       exitReason = `Pin-risk emergency close (${mark.dte} DTE)`;
+    } else if (mark.stale) {
+      // Never trigger price-based take-profit or stop-loss on missing/zero quotes
+      skippedReasons.push(`${spread.underlying}: stale option quote, skipped exit check`);
     } else if (profitPct >= config.take_profit_pct) {
       exitReason = `Take profit (${(profitPct * 100).toFixed(0)}% of credit)`;
     } else if (lossMultiple >= config.stop_loss_multiple) {
@@ -589,7 +650,15 @@ export async function runVrpCycle(
     (s) => s.status === "open" || s.status === "pending_open" || s.status === "pending_close"
   );
 
-  // STEP 3: Kill Switch & Portfolio Risk Gates before scanning new entries
+  // STEP 3: Kill Switch, Daily Loss Circuit Breaker & Portfolio Risk Gates
+  const todayPrefix = ts.slice(0, 10);
+  const dayStartEquity = await getDayStartEquity(env.DB, broker.mode, todayPrefix);
+  const dailyDrawdownPct =
+    dayStartEquity && dayStartEquity > 0
+      ? (dayStartEquity - account.equity) / dayStartEquity
+      : 0;
+  const dailyLossTripped = dailyDrawdownPct >= config.daily_loss_limit_pct;
+
   const bpUsedPct = account.equity > 0 ? account.buying_power_used / account.equity : 1;
   const maxBpDollars = account.equity * config.max_buying_power_pct;
   const remainingBpBudget = Math.max(
@@ -599,12 +668,20 @@ export async function runVrpCycle(
 
   const canOpenNew =
     config.bot_enabled &&
+    !dailyLossTripped &&
     activeSpreads.length < config.max_open_spreads &&
     bpUsedPct < config.max_buying_power_pct &&
     remainingBpBudget >= 100;
 
   if (!config.bot_enabled) {
     skippedReasons.push("Bot is paused via Kill Switch (monitoring exits only)");
+  } else if (dailyLossTripped) {
+    const msg = `Daily loss limit hit (-${(dailyDrawdownPct * 100).toFixed(2)}% >= ${(config.daily_loss_limit_pct * 100).toFixed(1)}% cap)`;
+    skippedReasons.push(msg);
+    await addAuditLog(env.DB, "RISK", "DAILY_LOSS", msg, {
+      day_start_equity: dayStartEquity,
+      current_equity: account.equity,
+    });
   } else if (activeSpreads.length >= config.max_open_spreads) {
     skippedReasons.push(
       `At max open spreads (${activeSpreads.length}/${config.max_open_spreads})`
@@ -815,6 +892,8 @@ export async function runVrpCycle(
       { skipped_reasons: skippedReasons }
     );
   }
+
+  await pruneAuditLogs(env.DB, 1500);
 
   return {
     ts,

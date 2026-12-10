@@ -20,6 +20,7 @@ export class AlpacaBroker implements BrokerAdapter {
   private readonly tradingUrl: string;
   private readonly dataUrl = "https://data.alpaca.markets";
   private readonly spotCache = new Map<string, number>();
+  private readonly chainCache = new Map<string, OptionContract[]>();
 
   constructor(
     private readonly apiKey: string,
@@ -168,7 +169,7 @@ export class AlpacaBroker implements BrokerAdapter {
 
         let atmIv = rv20 + 0.02;
         try {
-          const chain = await this.getOptionChain(sym, 25, 50);
+          const chain = await this.getOptionChain(sym, 30, 45);
           const puts = chain.filter((c) => c.kind === "put" && c.iv > 0);
           if (puts.length > 0) {
             puts.sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot));
@@ -236,6 +237,10 @@ export class AlpacaBroker implements BrokerAdapter {
     minDte: number,
     maxDte: number
   ): Promise<OptionContract[]> {
+    const cacheKey = `${symbol}:${minDte}:${maxDte}`;
+    const cached = this.chainCache.get(cacheKey);
+    if (cached) return cached;
+
     const now = new Date();
     const minExp = new Date(now.getTime() + minDte * 86_400_000).toISOString().slice(0, 10);
     const maxExp = new Date(now.getTime() + maxDte * 86_400_000).toISOString().slice(0, 10);
@@ -243,7 +248,7 @@ export class AlpacaBroker implements BrokerAdapter {
 
     const strikeParams =
       spot > 0
-        ? `&strike_price_gte=${Math.max(1, Math.floor(spot * 0.80))}&strike_price_lte=${Math.ceil(spot * 1.15)}`
+        ? `&strike_price_gte=${Math.max(1, Math.floor(spot * 0.8))}&strike_price_lte=${Math.ceil(spot * 1.15)}`
         : "";
 
     const resp = await this.request<{
@@ -264,7 +269,6 @@ export class AlpacaBroker implements BrokerAdapter {
     const allContracts: OptionContract[] = [];
 
     for (const [occ, snap] of Object.entries(resp.snapshots ?? {})) {
-      // Parse OCC symbol: e.g. SPY260515P00560000
       const match = /^([A-Z]+)(\d{6})([CP])(\d{8})$/.exec(occ);
       if (!match) continue;
       const yymmdd = match[2]!;
@@ -313,7 +317,27 @@ export class AlpacaBroker implements BrokerAdapter {
         return Math.abs(dteA - targetDte) - Math.abs(dteB - targetDte);
       })[0];
 
-    return bestExp ? bestExp[1] : allContracts;
+    const selected = bestExp ? bestExp[1] : allContracts;
+    this.chainCache.set(cacheKey, selected);
+    return selected;
+  }
+
+  async getOpenOptionSymbols(): Promise<Set<string> | null> {
+    try {
+      const positions = await this.request<Array<{ symbol?: string; asset_class?: string }>>(
+        this.tradingUrl,
+        "/v2/positions"
+      );
+      const set = new Set<string>();
+      for (const p of positions) {
+        if (p.symbol && (p.asset_class === "us_option" || /^[A-Z]+\d{6}[CP]\d{8}$/.test(p.symbol))) {
+          set.add(p.symbol);
+        }
+      }
+      return set;
+    } catch {
+      return null;
+    }
   }
 
   async markSpread(spread: SpreadRecord): Promise<{
@@ -323,6 +347,7 @@ export class AlpacaBroker implements BrokerAdapter {
     net_gamma: number;
     net_theta: number;
     net_vega: number;
+    stale?: boolean;
   }> {
     const legSymbols = [
       spread.short_put_symbol,
@@ -336,10 +361,11 @@ export class AlpacaBroker implements BrokerAdapter {
       return {
         current_mark: spread.current_mark,
         dte,
-        net_delta: 0,
-        net_gamma: 0,
-        net_theta: 0,
-        net_vega: 0,
+        net_delta: spread.net_delta,
+        net_gamma: spread.net_gamma,
+        net_theta: spread.net_theta,
+        net_vega: spread.net_vega,
+        stale: true,
       };
     }
 
@@ -357,11 +383,17 @@ export class AlpacaBroker implements BrokerAdapter {
     );
 
     const snaps = resp.snapshots ?? {};
+    let missingQuote = false;
+
     const leg = (sym: string | null) => {
-      if (!sym || !snaps[sym]) return { mid: 0, delta: 0, gamma: 0, theta: 0, vega: 0 };
-      const s = snaps[sym]!;
-      const bp = Number(s.latestQuote?.bp ?? 0);
-      const ap = Number(s.latestQuote?.ap ?? 0);
+      if (!sym) return { mid: 0, delta: 0, gamma: 0, theta: 0, vega: 0 };
+      const s = snaps[sym];
+      const bp = Number(s?.latestQuote?.bp ?? 0);
+      const ap = Number(s?.latestQuote?.ap ?? 0);
+      if (!s || ap <= 0) {
+        missingQuote = true;
+        return { mid: 0, delta: 0, gamma: 0, theta: 0, vega: 0 };
+      }
       return {
         mid: (bp + ap) / 2,
         delta: Number(s.greeks?.delta ?? 0),
@@ -375,8 +407,21 @@ export class AlpacaBroker implements BrokerAdapter {
     const lp = leg(spread.long_put_symbol);
     const sc = leg(spread.short_call_symbol);
     const lc = leg(spread.long_call_symbol);
-    const mult = 100 * spread.quantity;
 
+    // Guard against phantom $0.01 marks when indicative quotes temporarily drop out
+    if (missingQuote) {
+      return {
+        current_mark: spread.current_mark,
+        dte,
+        net_delta: spread.net_delta,
+        net_gamma: spread.net_gamma,
+        net_theta: spread.net_theta,
+        net_vega: spread.net_vega,
+        stale: true,
+      };
+    }
+
+    const mult = 100 * spread.quantity;
     return {
       current_mark: roundCents(
         Math.max(0.01, Math.min(spread.width, sp.mid - lp.mid + (sc.mid - lc.mid)))
@@ -386,7 +431,34 @@ export class AlpacaBroker implements BrokerAdapter {
       net_gamma: Number(((-sp.gamma + lp.gamma - sc.gamma + lc.gamma) * mult).toFixed(3)),
       net_theta: Number(((-sp.theta + lp.theta - sc.theta + lc.theta) * mult).toFixed(2)),
       net_vega: Number(((-sp.vega + lp.vega - sc.vega + lc.vega) * mult).toFixed(2)),
+      stale: false,
     };
+  }
+
+  private extractFillPrice(resp: {
+    filled_avg_price?: string | number | null;
+    legs?: Array<{ side?: string; filled_avg_price?: string | number | null }>;
+  }): number | undefined {
+    const parent = Number(resp.filled_avg_price);
+    if (Number.isFinite(parent) && Math.abs(parent) > 0) {
+      return roundCents(Math.abs(parent));
+    }
+    if (Array.isArray(resp.legs) && resp.legs.length > 0) {
+      let net = 0;
+      let allValid = true;
+      for (const l of resp.legs) {
+        const p = Number(l.filled_avg_price);
+        if (!Number.isFinite(p) || p <= 0) {
+          allValid = false;
+          break;
+        }
+        net += l.side === "sell" ? p : -p;
+      }
+      if (allValid && Math.abs(net) > 0) {
+        return roundCents(Math.abs(net));
+      }
+    }
+    return undefined;
   }
 
   async placeSpreadOrder(params: {
@@ -417,23 +489,22 @@ export class AlpacaBroker implements BrokerAdapter {
       })),
     };
 
-    const resp = await this.request<{ id: string; status: string; filled_avg_price?: string }>(
-      this.tradingUrl,
-      "/v2/orders",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }
-    );
+    const resp = await this.request<{
+      id: string;
+      status: string;
+      filled_avg_price?: string | null;
+      legs?: Array<{ side?: string; filled_avg_price?: string | null }>;
+    }>(this.tradingUrl, "/v2/orders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
 
     const filled = resp.status === "filled";
     return {
       broker_order_id: resp.id,
       status: filled ? "filled" : "working",
-      fill_price: filled
-        ? Math.abs(Number(resp.filled_avg_price ?? params.limitPrice))
-        : undefined,
+      fill_price: filled ? this.extractFillPrice(resp) ?? roundCents(params.limitPrice) : undefined,
     };
   }
 
@@ -443,15 +514,17 @@ export class AlpacaBroker implements BrokerAdapter {
     _naturalPrice: number,
     _side: "open" | "close"
   ): Promise<BrokerOrderResult> {
-    const resp = await this.request<{ id: string; status: string; filled_avg_price?: string }>(
-      this.tradingUrl,
-      `/v2/orders/${brokerOrderId}`
-    );
+    const resp = await this.request<{
+      id: string;
+      status: string;
+      filled_avg_price?: string | null;
+      legs?: Array<{ side?: string; filled_avg_price?: string | null }>;
+    }>(this.tradingUrl, `/v2/orders/${brokerOrderId}`);
     const st = resp.status.toLowerCase();
     const mapped: BrokerOrderResult["status"] =
       st === "filled"
         ? "filled"
-        : st === "canceled" || st === "expired"
+        : st === "canceled" || st === "expired" || st === "replaced"
         ? "cancelled"
         : st === "rejected"
         ? "rejected"
@@ -459,8 +532,7 @@ export class AlpacaBroker implements BrokerAdapter {
     return {
       broker_order_id: brokerOrderId,
       status: mapped,
-      fill_price:
-        mapped === "filled" ? Math.abs(Number(resp.filled_avg_price ?? 0)) : undefined,
+      fill_price: mapped === "filled" ? this.extractFillPrice(resp) : undefined,
     };
   }
 
@@ -472,19 +544,50 @@ export class AlpacaBroker implements BrokerAdapter {
     newLimitPrice: number;
     naturalPrice: number;
   }): Promise<BrokerOrderResult> {
-    await this.cancelOrder(params.brokerOrderId);
-    return this.placeSpreadOrder({
-      underlying: params.underlying,
-      legs: params.legs,
-      orderType: params.orderType,
-      limitPrice: params.newLimitPrice,
-      naturalPrice: params.naturalPrice,
-    });
+    const signedLimit =
+      params.orderType === "credit"
+        ? -Math.abs(roundCents(params.newLimitPrice))
+        : Math.abs(roundCents(params.newLimitPrice));
+
+    try {
+      // Atomic limit-price replace avoids cancel+recreate race conditions and double-fills
+      const resp = await this.request<{
+        id: string;
+        status: string;
+        filled_avg_price?: string | null;
+        legs?: Array<{ side?: string; filled_avg_price?: string | null }>;
+      }>(this.tradingUrl, `/v2/orders/${params.brokerOrderId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ limit_price: signedLimit.toFixed(2) }),
+      });
+
+      const filled = resp.status === "filled";
+      return {
+        broker_order_id: resp.id,
+        status: filled ? "filled" : "working",
+        fill_price: filled
+          ? this.extractFillPrice(resp) ?? roundCents(params.newLimitPrice)
+          : undefined,
+      };
+    } catch {
+      // If PATCH fails (e.g. order already filled right before replace), return current broker status
+      return this.getOrderStatus(
+        params.brokerOrderId,
+        params.newLimitPrice,
+        params.naturalPrice,
+        params.orderType === "credit" ? "open" : "close"
+      );
+    }
   }
 
   async cancelOrder(brokerOrderId: string): Promise<void> {
-    await this.request(this.tradingUrl, `/v2/orders/${brokerOrderId}`, {
-      method: "DELETE",
-    });
+    try {
+      await this.request(this.tradingUrl, `/v2/orders/${brokerOrderId}`, {
+        method: "DELETE",
+      });
+    } catch {
+      // Order may already be cancelled or filled
+    }
   }
 }

@@ -30,7 +30,9 @@ export interface BrokerAdapter {
     net_gamma: number;
     net_theta: number;
     net_vega: number;
+    stale?: boolean;
   }>;
+  getOpenOptionSymbols?(): Promise<Set<string> | null>;
   placeSpreadOrder(params: {
     underlying: string;
     legs: OrderLegInput[];

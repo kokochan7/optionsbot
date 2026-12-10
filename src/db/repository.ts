@@ -252,7 +252,7 @@ export async function saveConfig(
   merged.spread_width = Math.max(1, Math.min(50, Number(merged.spread_width)));
   merged.min_vrp_edge = Math.max(-0.1, Math.min(0.5, Number(merged.min_vrp_edge)));
   merged.min_iv_rank = Math.max(0, Math.min(95, Number(merged.min_iv_rank)));
-  merged.min_credit_pct_width = Math.max(0.05, Math.min(0.45, Number(merged.min_credit_pct_width)));
+  merged.min_credit_pct_width = Math.max(0.01, Math.min(0.45, Number(merged.min_credit_pct_width)));
   merged.max_leg_spread_dollars = Math.max(0.05, Math.min(2.0, Number(merged.max_leg_spread_dollars)));
   merged.take_profit_pct = Math.max(0.1, Math.min(0.95, Number(merged.take_profit_pct)));
   merged.stop_loss_multiple = Math.max(0.5, Math.min(5.0, Number(merged.stop_loss_multiple)));

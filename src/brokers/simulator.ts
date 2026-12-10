@@ -80,22 +80,31 @@ interface SimAccountRow {
  */
 export class SimulatorBroker implements BrokerAdapter {
   readonly mode = "simulator" as const;
+  private seededSymbols = new Set<string>();
+  private accountSeeded = false;
 
   constructor(private readonly db: D1Database) {}
 
   private async ensureSimState(symbols: string[]): Promise<void> {
     await ensureSchema(this.db);
+    const missing = symbols.filter((s) => !this.seededSymbols.has(s));
+    if (this.accountSeeded && missing.length === 0) return;
+
     const now = new Date().toISOString();
+    const stmts: D1PreparedStatement[] = [];
 
-    await this.db
-      .prepare(
-        `INSERT OR IGNORE INTO sim_account (id, starting_cash, cash, realized_pnl, sim_day_offset, updated_at)
-         VALUES (1, 50000.0, 50000.0, 0.0, 0, ?)`
-      )
-      .bind(now)
-      .run();
+    if (!this.accountSeeded) {
+      stmts.push(
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO sim_account (id, starting_cash, cash, realized_pnl, sim_day_offset, updated_at)
+             VALUES (1, 50000.0, 50000.0, 0.0, 0, ?)`
+          )
+          .bind(now)
+      );
+    }
 
-    for (const sym of symbols) {
+    for (const sym of missing) {
       const seed = SIM_SEEDS[sym] ?? {
         spot: 150,
         iv: 0.24,
@@ -103,14 +112,21 @@ export class SimulatorBroker implements BrokerAdapter {
         iv_rank: 45,
         strikeStep: 1,
       };
-      await this.db
-        .prepare(
-          `INSERT OR IGNORE INTO sim_market_state (symbol, spot, iv, rv20, iv_rank, step_count, updated_at)
-           VALUES (?, ?, ?, ?, ?, 0, ?)`
-        )
-        .bind(sym, seed.spot, seed.iv, seed.rv20, seed.iv_rank, now)
-        .run();
+      stmts.push(
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO sim_market_state (symbol, spot, iv, rv20, iv_rank, step_count, updated_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?)`
+          )
+          .bind(sym, seed.spot, seed.iv, seed.rv20, seed.iv_rank, now)
+      );
     }
+
+    if (stmts.length > 0) {
+      await this.db.batch(stmts);
+    }
+    this.accountSeeded = true;
+    for (const sym of missing) this.seededSymbols.add(sym);
   }
 
   private async getSimAccountRow(): Promise<SimAccountRow> {
@@ -169,13 +185,16 @@ export class SimulatorBroker implements BrokerAdapter {
     minIvRank: number
   ): Promise<UnderlyingSnapshot[]> {
     await this.ensureSimState(symbols);
+    const allRows = await this.db
+      .prepare("SELECT * FROM sim_market_state")
+      .all<SimRow>();
+    const bySymbol = new Map<string, SimRow>();
+    for (const r of allRows.results ?? []) bySymbol.set(r.symbol, r);
+
     const snapshots: UnderlyingSnapshot[] = [];
 
     for (const sym of symbols) {
-      const row = await this.db
-        .prepare("SELECT * FROM sim_market_state WHERE symbol = ?")
-        .bind(sym)
-        .first<SimRow>();
+      const row = bySymbol.get(sym);
       if (!row) continue;
 
       const vrpEdge = Number((row.iv - row.rv20).toFixed(4));
@@ -398,19 +417,20 @@ export class SimulatorBroker implements BrokerAdapter {
     await this.ensureSimState(symbols);
     const now = new Date().toISOString();
 
-    await this.db
-      .prepare(
-        "UPDATE sim_account SET sim_day_offset = sim_day_offset + ?, updated_at = ? WHERE id = 1"
-      )
-      .bind(days, now)
-      .run();
-
     const rows = await this.db
       .prepare("SELECT * FROM sim_market_state")
       .all<SimRow>();
 
     const dt = days / 252;
     const commonShock = randNormal(); // market-wide factor (correlated moves across ETFs)
+
+    const stmts: D1PreparedStatement[] = [
+      this.db
+        .prepare(
+          "UPDATE sim_account SET sim_day_offset = sim_day_offset + ?, updated_at = ? WHERE id = 1"
+        )
+        .bind(days, now),
+    ];
 
     for (const r of rows.results ?? []) {
       const seed = SIM_SEEDS[r.symbol] ?? {
@@ -439,15 +459,18 @@ export class SimulatorBroker implements BrokerAdapter {
         Math.min(98, 50 + ((newIv - seed.iv) / Math.max(0.05, seed.iv * 0.45)) * 35)
       );
 
-      await this.db
-        .prepare(
-          `UPDATE sim_market_state
-           SET spot = ?, iv = ?, rv20 = ?, iv_rank = ?, step_count = step_count + 1, updated_at = ?
-           WHERE symbol = ?`
-        )
-        .bind(newSpot, newIv, newRv, newIvr, now, r.symbol)
-        .run();
+      stmts.push(
+        this.db
+          .prepare(
+            `UPDATE sim_market_state
+             SET spot = ?, iv = ?, rv20 = ?, iv_rank = ?, step_count = step_count + 1, updated_at = ?
+             WHERE symbol = ?`
+          )
+          .bind(newSpot, newIv, newRv, newIvr, now, r.symbol)
+      );
     }
+
+    await this.db.batch(stmts);
   }
 
   async resetSimulation(): Promise<void> {
@@ -460,6 +483,8 @@ export class SimulatorBroker implements BrokerAdapter {
       this.db.prepare("DELETE FROM sim_market_state"),
       this.db.prepare("DELETE FROM sim_account"),
     ]);
+    this.accountSeeded = false;
+    this.seededSymbols.clear();
     await this.ensureSimState(Object.keys(SIM_SEEDS));
   }
 }

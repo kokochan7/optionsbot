@@ -488,9 +488,16 @@
     loadState().then(() => showToast("Refreshed state from D1"));
   });
 
+  let cycleBusy = false;
+  function setCycleBusy(busy) {
+    cycleBusy = busy;
+    $("btn-run-cycle").disabled = busy;
+    $("btn-sim-step").disabled = busy;
+  }
+
   $("btn-run-cycle").addEventListener("click", async () => {
-    const btn = $("btn-run-cycle");
-    btn.disabled = true;
+    if (cycleBusy) return;
+    setCycleBusy(true);
     try {
       const res = await api("/api/run-cycle", { method: "POST", body: JSON.stringify({}) });
       const r = res.report;
@@ -501,13 +508,13 @@
     } catch (err) {
       showToast(`Error: ${err.message}`);
     } finally {
-      btn.disabled = false;
+      setCycleBusy(false);
     }
   });
 
   $("btn-sim-step").addEventListener("click", async () => {
-    const btn = $("btn-sim-step");
-    btn.disabled = true;
+    if (cycleBusy) return;
+    setCycleBusy(true);
     try {
       const res = await api("/api/run-cycle", {
         method: "POST",
@@ -521,7 +528,7 @@
     } catch (err) {
       showToast(`Error: ${err.message}`);
     } finally {
-      btn.disabled = false;
+      setCycleBusy(false);
     }
   });
 

@@ -106,6 +106,19 @@
     return `${s.underlying} ${putPart}${callPart}`;
   }
 
+  function fmtAxisTime(iso, sameDay) {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      if (sameDay) {
+        return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+      }
+      return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    } catch {
+      return "";
+    }
+  }
+
   function renderEquityChart(points) {
     const wrap = $("equity-chart-wrap");
     $("equity-points-label").textContent = `${points.length} snapshot${points.length === 1 ? "" : "s"}`;
@@ -118,21 +131,22 @@
 
     const dark = isDark();
     const gridStroke = dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.07)";
+    const crossStroke = dark ? "rgba(255,255,255,0.28)" : "rgba(0,0,0,0.22)";
     const labelColor = dark ? "#8e8e93" : "#86868b";
 
     const W = 600;
-    const H = 200;
+    const H = 205;
     const padL = 62;
-    const padR = 14;
+    const padR = 16;
     const padT = 14;
-    const padB = 22;
+    const padB = 30;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
     const vals = points.map((p) => Number(p.equity));
     const minRaw = Math.min(...vals);
     const maxRaw = Math.max(...vals);
-    const span = Math.max(200, maxRaw - minRaw);
+    const span = Math.max(120, maxRaw - minRaw);
     const minY = minRaw - span * 0.14;
     const maxY = maxRaw + span * 0.14;
 
@@ -167,16 +181,35 @@
       })
       .join("");
 
+    // X-axis date/time ticks (start, mid, end)
+    const firstDay = String(points[0].ts || "").slice(0, 10);
+    const lastDay = String(points[points.length - 1].ts || "").slice(0, 10);
+    const sameDay = firstDay === lastDay;
+    const xTickIndices =
+      points.length === 1
+        ? [0]
+        : points.length === 2
+        ? [0, 1]
+        : [0, Math.floor((points.length - 1) / 2), points.length - 1];
+
+    const xAxisHtml = xTickIndices
+      .map((idx, pos) => {
+        const x = xFor(idx).toFixed(1);
+        const anchor = pos === 0 ? "start" : pos === xTickIndices.length - 1 ? "end" : "middle";
+        return `<text x="${x}" y="${H - 8}" text-anchor="${anchor}" fill="${labelColor}" font-size="10" font-family="ui-monospace, SF Mono, Menlo, monospace">${escapeHtml(fmtAxisTime(points[idx].ts, sameDay))}</text>`;
+      })
+      .join("");
+
     const dotsHtml = points
       .map((p, i) => {
         const cx = xFor(i).toFixed(1);
         const cy = yFor(p.equity).toFixed(1);
-        return `<circle cx="${cx}" cy="${cy}" r="${points.length > 35 ? 2 : 3}" fill="${lineColor}"><title>${fmtTime(p.ts)}: ${fmtMoney(p.equity)}</title></circle>`;
+        return `<circle cx="${cx}" cy="${cy}" r="${points.length > 35 ? 2 : 2.8}" fill="${lineColor}" />`;
       })
       .join("");
 
     wrap.innerHTML = `
-      <svg class="equity-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Account equity curve">
+      <svg id="equity-svg" class="equity-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Account equity curve">
         <defs>
           <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="${lineColor}" stop-opacity="0.22" />
@@ -184,11 +217,91 @@
           </linearGradient>
         </defs>
         ${gridHtml}
+        ${xAxisHtml}
         ${areaPath ? `<path d="${areaPath}" fill="url(#${gradId})" />` : ""}
         ${points.length > 1 ? `<polyline fill="none" stroke="${lineColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${polyPoints}" />` : ""}
         ${dotsHtml}
+        <line id="eq-crosshair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="${crossStroke}" stroke-width="1" stroke-dasharray="3 3" style="display:none" />
+        <circle id="eq-halo" cx="0" cy="0" r="7" fill="${lineColor}" fill-opacity="0.22" style="display:none" />
+        <circle id="eq-active-dot" cx="0" cy="0" r="4" fill="${lineColor}" stroke="${dark ? "#1c1c1e" : "#ffffff"}" stroke-width="1.8" style="display:none" />
+        <rect id="eq-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair" />
       </svg>
+      <div id="eq-tooltip" class="chart-tooltip hidden"></div>
     `;
+
+    const svg = $("equity-svg");
+    const hit = $("eq-hit");
+    const crosshair = $("eq-crosshair");
+    const halo = $("eq-halo");
+    const activeDot = $("eq-active-dot");
+    const tooltip = $("eq-tooltip");
+
+    function showAtClientX(clientX) {
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const svgX = ((clientX - rect.left) / rect.width) * W;
+      let idx = 0;
+      if (points.length > 1) {
+        const ratio = Math.max(0, Math.min(1, (svgX - padL) / plotW));
+        idx = Math.round(ratio * (points.length - 1));
+      }
+      const pt = points[idx];
+      const px = xFor(idx);
+      const py = yFor(pt.equity);
+      const diff = Number(pt.equity) - first;
+      const diffClass = diff >= 0 ? "pnl-pos" : "pnl-neg";
+
+      crosshair.setAttribute("x1", px.toFixed(1));
+      crosshair.setAttribute("x2", px.toFixed(1));
+      crosshair.style.display = "";
+
+      halo.setAttribute("cx", px.toFixed(1));
+      halo.setAttribute("cy", py.toFixed(1));
+      halo.style.display = "";
+
+      activeDot.setAttribute("cx", px.toFixed(1));
+      activeDot.setAttribute("cy", py.toFixed(1));
+      activeDot.style.display = "";
+
+      tooltip.innerHTML = `
+        <div class="chart-tooltip-val">${fmtMoney(pt.equity)} <span class="${diffClass}" style="font-size:11px;font-weight:600">${fmtMoney(diff, true)}</span></div>
+        <div class="chart-tooltip-meta">${escapeHtml(fmtTime(pt.ts))}</div>
+      `;
+      tooltip.classList.remove("hidden");
+
+      const wrapRect = wrap.getBoundingClientRect();
+      const leftPx = ((px / W) * rect.width) + (rect.left - wrapRect.left);
+      const topPx = ((py / H) * rect.height) + (rect.top - wrapRect.top) - 10;
+      const clampedLeft = Math.max(76, Math.min(wrapRect.width - 76, leftPx));
+      const clampedTop = Math.max(46, topPx);
+      tooltip.style.left = `${clampedLeft}px`;
+      tooltip.style.top = `${clampedTop}px`;
+    }
+
+    function hideTooltip() {
+      crosshair.style.display = "none";
+      halo.style.display = "none";
+      activeDot.style.display = "none";
+      tooltip.classList.add("hidden");
+    }
+
+    hit.addEventListener("mousemove", (e) => showAtClientX(e.clientX));
+    hit.addEventListener("mouseleave", hideTooltip);
+    hit.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches[0]) showAtClientX(e.touches[0].clientX);
+      },
+      { passive: true }
+    );
+    hit.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.touches[0]) showAtClientX(e.touches[0].clientX);
+      },
+      { passive: true }
+    );
+    hit.addEventListener("touchend", hideTooltip);
   }
 
   function renderVrpScanner(state) {

@@ -122,7 +122,7 @@ describe("Worker API + D1 + Simulator end-to-end lifecycle", () => {
     expect(cfgReset.data.config.target_delta).toBe(0.2);
     expect(cfgReset.data.config.spread_width).toBe(5);
     expect(cfgReset.data.config.min_credit_pct_width).toBe(0.16);
-    expect(afterCycles.data.version).toBe("0.3.1");
+    expect(afterCycles.data.version).toBe("0.3.2");
     expect(afterCycles.data.stats.vrp_history_rows).toBe(15);
 
     const vrpCsvRes = await worker.fetch(

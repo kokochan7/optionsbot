@@ -115,7 +115,7 @@ export class AlpacaBroker implements BrokerAdapter {
       try {
         const bars = await this.request<{ bars?: Array<{ c: number }> }>(
           this.dataUrl,
-          `/v2/stocks/${encodeURIComponent(sym)}/bars?timeframe=1Day&start=${encodeURIComponent(start)}&limit=25`
+          `/v2/stocks/${encodeURIComponent(sym)}/bars?timeframe=1Day&start=${encodeURIComponent(start)}&limit=25&feed=iex`
         );
         const closes = (bars.bars ?? []).map((b) => Number(b.c)).filter((c) => c > 0);
         if (closes.length > 0) spot = closes[closes.length - 1]!;
@@ -180,7 +180,7 @@ export class AlpacaBroker implements BrokerAdapter {
       >;
     }>(
       this.dataUrl,
-      `/v1beta1/options/snapshots/${encodeURIComponent(symbol)}?expiration_date_gte=${minExp}&expiration_date_lte=${maxExp}&limit=100`
+      `/v1beta1/options/snapshots/${encodeURIComponent(symbol)}?expiration_date_gte=${minExp}&expiration_date_lte=${maxExp}&limit=100&feed=indicative`
     );
 
     const todayIso = now.toISOString().slice(0, 10);
@@ -257,7 +257,7 @@ export class AlpacaBroker implements BrokerAdapter {
       >;
     }>(
       this.dataUrl,
-      `/v1beta1/options/snapshots?symbols=${encodeURIComponent(legSymbols.join(","))}`
+      `/v1beta1/options/snapshots?symbols=${encodeURIComponent(legSymbols.join(","))}&feed=indicative`
     );
 
     const snaps = resp.snapshots ?? {};

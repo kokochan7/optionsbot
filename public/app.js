@@ -448,6 +448,15 @@
     renderConfigForm(state.config);
     renderAuditLogs(state);
     renderChecklist(state);
+
+    const verEl = $("app-version");
+    if (verEl && state.version) {
+      verEl.textContent = `OptionsBot v${state.version} · Worker API`;
+    }
+    const syncEl = $("app-synced-at");
+    if (syncEl) {
+      syncEl.textContent = `Synced ${fmtTime(state.ts)}`;
+    }
   }
 
   async function loadState() {
@@ -608,6 +617,17 @@
       await loadState();
     } catch (err) {
       showToast(`Save failed: ${err.message}`);
+    }
+  });
+
+  $("btn-reset-config").addEventListener("click", async () => {
+    if (!confirm("Reset all VRP strategy parameters back to original defaults?")) return;
+    try {
+      await api("/api/config/reset", { method: "POST" });
+      showToast("Strategy parameters reset to defaults");
+      await loadState();
+    } catch (err) {
+      showToast(`Reset failed: ${err.message}`);
     }
   });
 

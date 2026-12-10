@@ -2,6 +2,7 @@ import { checkRequestAuth } from "./auth";
 import { createBroker, resolveBrokerMode } from "./brokers/factory";
 import {
   addAuditLog,
+  DEFAULT_CONFIG,
   getConfig,
   getSpreadById,
   listAuditLogs,
@@ -12,6 +13,7 @@ import {
 } from "./db/repository";
 import { closeSpreadOrder, runVrpCycle } from "./strategy/vrp";
 import type { BotConfig, DashboardState, Env } from "./types";
+import { APP_VERSION } from "./version";
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -52,6 +54,7 @@ async function buildDashboardState(
   const netVega = Number(openSpreads.reduce((a, s) => a + s.net_vega, 0).toFixed(2));
 
   return {
+    version: APP_VERSION,
     ts: new Date().toISOString(),
     broker_mode: broker.mode,
     allow_live_trading: env.ALLOW_LIVE_TRADING === "true",
@@ -96,6 +99,7 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
     return json({
       ok: true,
       service: "optionsbot",
+      version: APP_VERSION,
       broker_mode: resolveBrokerMode(env),
       has_db: Boolean(env.DB),
       ts: new Date().toISOString(),
@@ -134,6 +138,21 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
         patch as Record<string, unknown>
       );
       return json({ ok: true, config: updated });
+    }
+
+    if (path === "/api/config/reset" && method === "POST") {
+      const current = await getConfig(env.DB);
+      const reset = await saveConfig(env.DB, {
+        ...DEFAULT_CONFIG,
+        bot_enabled: current.bot_enabled,
+      });
+      await addAuditLog(
+        env.DB,
+        "INFO",
+        "CONFIG",
+        `Reset VRP strategy parameters to defaults (${reset.strategy_type}, ${reset.min_dte}-${reset.max_dte} DTE, Δ=${reset.target_delta})`
+      );
+      return json({ ok: true, config: reset });
     }
 
     if (path === "/api/kill-switch" && method === "POST") {

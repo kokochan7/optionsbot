@@ -319,6 +319,9 @@
               </div>
 
               <div class="form-footer">
+                <button id="btn-reset-config" class="btn btn-secondary" type="button">
+                  Reset to Defaults
+                </button>
                 <button id="btn-save-config" class="btn btn-primary" type="submit">
                   Save Parameters to D1
                 </button>
@@ -409,6 +412,11 @@ npx wrangler deploy</pre>
         </div>
       </section>
     </main>
+
+    <footer class="app-footer">
+      <span id="app-version" class="mono">OptionsBot v0.2.0</span>
+      <span id="app-synced-at" class="mono">Synced --</span>
+    </footer>
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

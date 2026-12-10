@@ -200,6 +200,7 @@ export interface CycleReport {
 }
 
 export interface DashboardState {
+  version: string;
   ts: string;
   broker_mode: BrokerMode;
   allow_live_trading: boolean;

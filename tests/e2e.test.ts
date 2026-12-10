@@ -104,15 +104,25 @@ describe("Worker API + D1 + Simulator end-to-end lifecycle", () => {
     expect(afterCycles.data.spreads.length).toBeGreaterThan(0);
     expect(afterCycles.data.audit_logs.length).toBeGreaterThan(0);
 
-    // 3. Update config via API and verify bounds clamping & persistence
+    // 3. Update config via API and verify bounds clamping, persistence, and reset to defaults
     const cfgUpdate = await callApi<{ ok: boolean; config: { target_delta: number; max_open_spreads: number } }>(
       "/api/config",
       "POST",
-      { target_delta: 0.16, max_open_spreads: 3 }
+      { target_delta: 0.05, max_open_spreads: 3 }
     );
     expect(cfgUpdate.status).toBe(200);
-    expect(cfgUpdate.data.config.target_delta).toBe(0.16);
+    expect(cfgUpdate.data.config.target_delta).toBe(0.05);
     expect(cfgUpdate.data.config.max_open_spreads).toBe(3);
+
+    const cfgReset = await callApi<{ ok: boolean; config: { target_delta: number; spread_width: number; min_credit_pct_width: number } }>(
+      "/api/config/reset",
+      "POST"
+    );
+    expect(cfgReset.status).toBe(200);
+    expect(cfgReset.data.config.target_delta).toBe(0.2);
+    expect(cfgReset.data.config.spread_width).toBe(5);
+    expect(cfgReset.data.config.min_credit_pct_width).toBe(0.16);
+    expect(afterCycles.data.version).toBe("0.2.0");
 
     // 4. Engage Kill Switch with close_all=true
     const ks = await callApi<{ ok: boolean; config: { bot_enabled: boolean } }>(

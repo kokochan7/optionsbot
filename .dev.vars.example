@@ -1,0 +1,21 @@
+# Copy to .dev.vars for local development (`npm run dev`).
+# For production, NEVER commit secrets—set them via `npx wrangler secret put <NAME>`.
+
+# Broker selection: simulator | tradier_sandbox | alpaca_paper | tradier_live | alpaca_live
+BROKER_MODE=simulator
+ALLOW_LIVE_TRADING=false
+
+# Tradier credentials (get free sandbox token at https://developer.tradier.com/)
+TRADIER_API_TOKEN=
+TRADIER_ACCOUNT_ID=
+
+# Alpaca credentials (get free paper keys at https://app.alpaca.markets/)
+ALPACA_API_KEY=
+ALPACA_API_SECRET=
+
+# Optional dashboard API bearer token (if not using Cloudflare Access Zero Trust)
+REQUIRE_AUTH=false
+DASHBOARD_ADMIN_TOKEN=
+
+# Optional Discord / Telegram webhook for live trade & risk alerts
+ALERT_WEBHOOK_URL=

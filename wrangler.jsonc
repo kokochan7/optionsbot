@@ -1,0 +1,42 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "optionsbot",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-04-01",
+  "observability": {
+    "enabled": true
+  },
+
+  // Unified Worker + Static Assets: serves the dashboard GUI at "/"
+  // and routes "/api/*" to src/index.ts on optionsbot.kennykao.workers.dev
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+
+  // Runs every 5 minutes during US regular market hours (Mon-Fri, 13:00-20:55 UTC)
+  "triggers": {
+    "crons": ["*/5 13-20 * * 1-5"]
+  },
+
+  // Replace database_id with the ID returned by: npx wrangler d1 create optionsbot-db
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "optionsbot-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Safe defaults: starts in built-in simulator mode until you add broker secrets.
+  // Valid BROKER_MODE values:
+  //   "simulator" | "tradier_sandbox" | "alpaca_paper" | "tradier_live" | "alpaca_live"
+  "vars": {
+    "BROKER_MODE": "simulator",
+    "ALLOW_LIVE_TRADING": "false",
+    "REQUIRE_AUTH": "false"
+  }
+}

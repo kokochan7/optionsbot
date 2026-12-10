@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OptionsBot — Systematic VRP Options Desk</title>
+  <meta
+    name="description"
+    content="Systematic Volatility Risk Premium (VRP) options trading bot and risk console running on Cloudflare Workers and D1."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">OB</div>
+        <div>
+          <h1 class="brand-title">OptionsBot</h1>
+          <p class="brand-subtitle">Systematic Volatility Risk Premium Desk</p>
+        </div>
+      </div>
+
+      <div class="topbar-meta">
+        <span id="broker-mode-badge" class="status-tag tag-neutral">LOADING</span>
+        <span id="market-clock-badge" class="status-tag tag-neutral">MARKET --</span>
+        <span id="sim-day-badge" class="status-tag tag-neutral hidden">DAY +0</span>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btn-sim-step" class="btn btn-secondary hidden" type="button" title="Advance simulator by 1 trading day and run a VRP cycle">
+          Advance +1 Day
+        </button>
+        <button id="btn-run-cycle" class="btn btn-primary" type="button">
+          Run VRP Cycle
+        </button>
+        <button id="btn-kill-switch" class="btn btn-danger" type="button" aria-pressed="false">
+          Kill Switch: Active
+        </button>
+      </div>
+    </header>
+
+    <div id="banner-alert" class="banner hidden" role="alert"></div>
+
+    <section class="kpi-strip" aria-label="Portfolio summary">
+      <article class="kpi-card">
+        <div class="kpi-label">Account Equity</div>
+        <div id="kpi-equity" class="kpi-value mono">$--</div>
+        <div id="kpi-cash" class="kpi-sub mono">Cash $--</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Total P&amp;L</div>
+        <div id="kpi-total-pnl" class="kpi-value mono">$--</div>
+        <div id="kpi-pnl-split" class="kpi-sub mono">Realized $-- · Open $--</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Buying Power Used</div>
+        <div id="kpi-bp-pct" class="kpi-value mono">--%</div>
+        <div class="bp-bar-track" aria-hidden="true">
+          <div id="kpi-bp-bar" class="bp-bar-fill" style="width: 0%"></div>
+        </div>
+        <div id="kpi-bp-dollars" class="kpi-sub mono">$-- / $-- cap</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Portfolio Greeks</div>
+        <div id="kpi-theta" class="kpi-value mono">Θ $--/d</div>
+        <div id="kpi-greeks-sub" class="kpi-sub mono">Δ -- · ν -- · Γ --</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Spreads &amp; Win Rate</div>
+        <div id="kpi-spreads" class="kpi-value mono">0 / 4</div>
+        <div id="kpi-winrate" class="kpi-sub mono">Win Rate -- · 0 working</div>
+      </article>
+    </section>
+
+    <nav class="tabs" role="tablist" aria-label="Dashboard views">
+      <button id="tab-overview" class="tab active" role="tab" aria-selected="true" data-panel="panel-overview" type="button">
+        Overview &amp; Positions
+      </button>
+      <button id="tab-history" class="tab" role="tab" aria-selected="false" data-panel="panel-history" type="button">
+        Closed Ledger
+      </button>
+      <button id="tab-strategy" class="tab" role="tab" aria-selected="false" data-panel="panel-strategy" type="button">
+        Strategy Controls
+      </button>
+      <button id="tab-audit" class="tab" role="tab" aria-selected="false" data-panel="panel-audit" type="button">
+        Audit Log &amp; Setup
+      </button>
+    </nav>
+
+    <main>
+      <!-- PANEL 1: OVERVIEW & POSITIONS -->
+      <section id="panel-overview" class="panel active" role="tabpanel" aria-labelledby="tab-overview">
+        <div class="two-col-grid">
+          <section class="surface">
+            <div class="surface-header">
+              <div>
+                <h2 class="surface-title">Equity Curve</h2>
+                <p class="surface-caption">Marked to D1 snapshot history across VRP cycles</p>
+              </div>
+              <span id="equity-points-label" class="mono muted-sm">0 snapshots</span>
+            </div>
+            <div id="equity-chart-wrap" class="chart-wrap">
+              <div class="empty-state">Run a VRP cycle to start recording equity snapshots.</div>
+            </div>
+          </section>
+
+          <section class="surface">
+            <div class="surface-header">
+              <div>
+                <h2 class="surface-title">VRP Scanner</h2>
+                <p class="surface-caption">Implied vol vs. 20-day realized vol (IV &minus; RV)</p>
+              </div>
+              <span id="vrp-filter-label" class="mono muted-sm">Min VRP --</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th class="num">Spot</th>
+                    <th class="num">IV</th>
+                    <th class="num">20d RV</th>
+                    <th class="num">VRP Edge</th>
+                    <th class="num">IVR</th>
+                    <th>Signal</th>
+                  </tr>
+                </thead>
+                <tbody id="vrp-table-body">
+                  <tr><td colspan="7" class="empty-cell">Loading scanner...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <section class="surface">
+          <div class="surface-header">
+            <div>
+              <h2 class="surface-title">Active Spreads &amp; Working Orders</h2>
+              <p class="surface-caption">Defined-risk positions managed for 50% profit target, stop-loss, and 21 DTE pin-risk exit</p>
+            </div>
+            <div class="inline-actions">
+              <button id="btn-refresh" class="btn btn-ghost" type="button">Refresh</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Underlying / Structure</th>
+                  <th>Exp</th>
+                  <th class="num">Qty</th>
+                  <th class="num">Credit</th>
+                  <th class="num">Mark</th>
+                  <th class="num">Unrealized P&amp;L</th>
+                  <th class="num">Max Risk</th>
+                  <th class="num">Greeks (Δ / Θ)</th>
+                  <th>Status</th>
+                  <th class="num">Action</th>
+                </tr>
+              </thead>
+              <tbody id="open-spreads-body">
+                <tr><td colspan="10" class="empty-cell">No active spreads yet. Click "Run VRP Cycle" to scan and enter eligible spreads.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- PANEL 2: CLOSED LEDGER -->
+      <section id="panel-history" class="panel" role="tabpanel" aria-labelledby="tab-history">
+        <section class="surface">
+          <div class="surface-header">
+            <div>
+              <h2 class="surface-title">Closed Trade Ledger</h2>
+              <p class="surface-caption">Completed spreads with realized P&amp;L and exit triggers</p>
+            </div>
+            <span id="closed-summary-label" class="mono muted-sm">0 closed trades</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Closed At</th>
+                  <th>Underlying / Structure</th>
+                  <th class="num">Qty</th>
+                  <th class="num">Entry Credit</th>
+                  <th class="num">Exit Mark</th>
+                  <th class="num">Realized P&amp;L</th>
+                  <th class="num">Entry VRP</th>
+                  <th>Exit Reason</th>
+                </tr>
+              </thead>
+              <tbody id="closed-spreads-body">
+                <tr><td colspan="8" class="empty-cell">No closed spreads recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- PANEL 3: STRATEGY CONTROLS -->
+      <section id="panel-strategy" class="panel" role="tabpanel" aria-labelledby="tab-strategy">
+        <div class="two-col-grid strategy-layout">
+          <section class="surface">
+            <div class="surface-header">
+              <div>
+                <h2 class="surface-title">VRP Strategy Parameters</h2>
+                <p class="surface-caption">Persisted immediately to Cloudflare D1 — no redeploy required</p>
+              </div>
+              <span id="config-updated-label" class="mono muted-sm">--</span>
+            </div>
+
+            <form id="config-form" class="config-form">
+              <div class="form-grid">
+                <label class="field">
+                  <span>Strategy Structure</span>
+                  <select id="cfg-strategy-type" name="strategy_type">
+                    <option value="put_credit_spread">Put Credit Spread (Defined Risk)</option>
+                    <option value="iron_condor">Iron Condor (Neutral Defined Risk)</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Liquid ETF Universe (comma-separated)</span>
+                  <input id="cfg-underlyings" name="underlyings" type="text" placeholder="SPY, QQQ, IWM, TLT, GLD" required />
+                </label>
+
+                <label class="field">
+                  <span>Min DTE (Entry)</span>
+                  <input id="cfg-min-dte" name="min_dte" type="number" min="7" max="90" step="1" required />
+                </label>
+
+                <label class="field">
+                  <span>Max DTE (Entry)</span>
+                  <input id="cfg-max-dte" name="max_dte" type="number" min="8" max="120" step="1" required />
+                </label>
+
+                <label class="field">
+                  <span>Manage / Roll DTE (Pin-Risk Guard)</span>
+                  <input id="cfg-manage-dte" name="manage_dte" type="number" min="1" max="45" step="1" required />
+                </label>
+
+                <label class="field">
+                  <span>Short Strike Target Delta (abs)</span>
+                  <input id="cfg-target-delta" name="target_delta" type="number" min="0.05" max="0.45" step="0.01" required />
+                </label>
+
+                <label class="field">
+                  <span>Spread Width ($)</span>
+                  <input id="cfg-spread-width" name="spread_width" type="number" min="1" max="50" step="1" required />
+                </label>
+
+                <label class="field">
+                  <span>Min VRP Edge (IV &minus; RV, decimal)</span>
+                  <input id="cfg-min-vrp" name="min_vrp_edge" type="number" min="-0.05" max="0.50" step="0.005" required />
+                </label>
+
+                <label class="field">
+                  <span>Min IV Rank (0&ndash;100)</span>
+                  <input id="cfg-min-ivr" name="min_iv_rank" type="number" min="0" max="95" step="1" required />
+                </label>
+
+                <label class="field">
+                  <span>Min Credit % of Width</span>
+                  <input id="cfg-min-credit-pct" name="min_credit_pct_width" type="number" min="0.05" max="0.45" step="0.01" required />
+                </label>
+
+                <label class="field">
+                  <span>Take Profit (% of Credit)</span>
+                  <input id="cfg-tp-pct" name="take_profit_pct" type="number" min="0.10" max="0.95" step="0.05" required />
+                </label>
+
+                <label class="field">
+                  <span>Stop Loss (Multiple of Credit)</span>
+                  <input id="cfg-sl-mult" name="stop_loss_multiple" type="number" min="0.5" max="5.0" step="0.1" required />
+                </label>
+
+                <label class="field">
+                  <span>Max Concurrent Spreads</span>
+                  <input id="cfg-max-spreads" name="max_open_spreads" type="number" min="1" max="20" step="1" required />
+                </label>
+
+                <label class="field">
+                  <span>Max Risk / Trade (% Equity)</span>
+                  <input id="cfg-max-risk-pct" name="max_risk_per_trade_pct" type="number" min="0.005" max="0.15" step="0.005" required />
+                </label>
+
+                <label class="field">
+                  <span>Max Buying Power Cap (% Equity)</span>
+                  <input id="cfg-max-bp-pct" name="max_buying_power_pct" type="number" min="0.05" max="0.80" step="0.05" required />
+                </label>
+
+                <label class="field">
+                  <span>Fractional Kelly Multiplier</span>
+                  <input id="cfg-kelly" name="kelly_fraction" type="number" min="0.05" max="0.50" step="0.05" required />
+                </label>
+
+                <label class="field">
+                  <span>Limit Walk Step ($)</span>
+                  <input id="cfg-walk-step" name="order_walk_step" type="number" min="0.01" max="0.10" step="0.01" required />
+                </label>
+
+                <label class="field">
+                  <span>Max Walk Attempts</span>
+                  <input id="cfg-walk-max" name="max_walk_attempts" type="number" min="0" max="10" step="1" required />
+                </label>
+              </div>
+
+              <div class="form-footer">
+                <button id="btn-save-config" class="btn btn-primary" type="submit">
+                  Save Parameters to D1
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section class="surface danger-surface">
+            <div class="surface-header">
+              <div>
+                <h2 class="surface-title">Emergency Controls</h2>
+                <p class="surface-caption">Circuit breakers and simulator lifecycle actions</p>
+              </div>
+            </div>
+
+            <div class="control-block">
+              <h3>Pause &amp; Close All Open Spreads</h3>
+              <p>Engages the Kill Switch in D1 and submits closing debit limit orders for every currently open spread.</p>
+              <button id="btn-close-all" class="btn btn-danger" type="button">
+                Engage Kill Switch &amp; Close All
+              </button>
+            </div>
+
+            <div id="sim-reset-block" class="control-block">
+              <h3>Reset Built-In Simulator</h3>
+              <p>Clears simulated spreads, equity history, and logs, restoring the paper account to $50,000.00.</p>
+              <button id="btn-reset-sim" class="btn btn-secondary" type="button">
+                Reset Simulator ($50,000)
+              </button>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- PANEL 4: AUDIT LOG & SETUP -->
+      <section id="panel-audit" class="panel" role="tabpanel" aria-labelledby="tab-audit">
+        <div class="two-col-grid">
+          <section class="surface">
+            <div class="surface-header">
+              <div>
+                <h2 class="surface-title">Execution &amp; Risk Audit Log</h2>
+                <p class="surface-caption">Every cron decision, order walk, fill, and risk check</p>
+              </div>
+              <select id="log-filter" class="compact-select" aria-label="Filter audit logs">
+                <option value="ALL">All Levels</option>
+                <option value="TRADE">TRADE</option>
+                <option value="RISK">RISK</option>
+                <option value="WARN">WARN</option>
+                <option value="INFO">INFO</option>
+                <option value="ERROR">ERROR</option>
+              </select>
+            </div>
+            <div id="audit-log-list" class="log-list">
+              <div class="empty-state">No log entries yet.</div>
+            </div>
+          </section>
+
+          <section class="surface">
+            <div class="surface-header">
+              <div>
+                <h2 class="surface-title">Security &amp; Broker Checklist</h2>
+                <p class="surface-caption">Deployment status for optionsbot.kennykao.workers.dev</p>
+              </div>
+            </div>
+
+            <ul id="checklist-items" class="checklist"></ul>
+
+            <div class="setup-box">
+              <h3>Switch from Simulator to Tradier Sandbox</h3>
+              <pre class="code-snippet">npx wrangler secret put TRADIER_API_TOKEN
+npx wrangler secret put TRADIER_ACCOUNT_ID
+# Set BROKER_MODE="tradier_sandbox" in wrangler.jsonc
+npx wrangler deploy</pre>
+
+              <h3>Switch to Alpaca Paper</h3>
+              <pre class="code-snippet">npx wrangler secret put ALPACA_API_KEY
+npx wrangler secret put ALPACA_API_SECRET
+# Set BROKER_MODE="alpaca_paper" in wrangler.jsonc
+npx wrangler deploy</pre>
+
+              <h3>Lock Dashboard Behind Cloudflare Access (Free)</h3>
+              <p class="muted-sm">
+                In Cloudflare Zero Trust &rarr; Access &rarr; Applications, add a Self-Hosted application for
+                <code>optionsbot.kennykao.workers.dev</code> allowing only your email. No broker keys are ever sent to the browser.
+              </p>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

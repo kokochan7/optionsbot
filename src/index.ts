@@ -2,12 +2,15 @@ import { checkRequestAuth } from "./auth";
 import { createBroker, resolveBrokerMode } from "./brokers/factory";
 import {
   addAuditLog,
+  countVrpHistory,
   DEFAULT_CONFIG,
+  enrichSnapshotsWithHistoricalIvRank,
   getConfig,
   getSpreadById,
   listAuditLogs,
   listEquitySnapshots,
   listSpreads,
+  listVrpHistory,
   listWorkingOrders,
   saveConfig,
 } from "./db/repository";
@@ -38,11 +41,19 @@ async function buildDashboardState(
   const auditLogs = await listAuditLogs(env.DB, 60);
   const marketClock = await broker.getMarketClock();
   const account = await broker.getAccount(spreads);
-  const underlyings = await broker.getUnderlyingSnapshots(
+  const rawUnderlyings = await broker.getUnderlyingSnapshots(
     config.underlyings,
     config.min_vrp_edge,
     config.min_iv_rank
   );
+  const underlyings = await enrichSnapshotsWithHistoricalIvRank(
+    env.DB,
+    broker.mode,
+    rawUnderlyings,
+    config.min_vrp_edge,
+    config.min_iv_rank
+  );
+  const vrpHistoryRows = await countVrpHistory(env.DB, broker.mode);
 
   const openSpreads = spreads.filter((s) => s.status === "open");
   const closedSpreads = spreads.filter((s) => s.status === "closed");
@@ -81,6 +92,7 @@ async function buildDashboardState(
         account.equity > 0
           ? Number(((account.buying_power_used / account.equity) * 100).toFixed(1))
           : 0,
+      vrp_history_rows: vrpHistoryRows,
     },
     underlyings,
     spreads,
@@ -233,6 +245,63 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
         "Reset simulator account to $50,000.00 and cleared simulated trades"
       );
       return json({ ok: true });
+    }
+
+    if (path === "/api/export/vrp.csv" && method === "GET") {
+      const mode = resolveBrokerMode(env);
+      const rows = await listVrpHistory(env.DB, mode, 5000);
+      const header = "ts,broker_mode,symbol,spot,iv,rv20,vrp_edge,iv_rank";
+      const lines = rows.map(
+        (r) =>
+          `${r.ts},${r.broker_mode},${r.symbol},${r.spot},${r.iv},${r.rv20},${r.vrp_edge},${r.iv_rank}`
+      );
+      return new Response([header, ...lines].join("\n"), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="optionsbot-vrp-${mode}.csv"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
+    if (path === "/api/export/trades.csv" && method === "GET") {
+      const mode = resolveBrokerMode(env);
+      const rows = await listSpreads(env.DB, mode, 1000);
+      const header =
+        "id,broker_mode,underlying,strategy_type,expiration,short_put,long_put,short_call,long_call,qty,entry_credit,current_mark,max_loss,realized_pnl,unrealized_pnl,status,close_reason,opened_at,closed_at";
+      const csvCell = (v: unknown) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+      const lines = rows.map((s) =>
+        [
+          s.id,
+          s.broker_mode,
+          s.underlying,
+          s.strategy_type,
+          s.expiration,
+          s.short_put_strike ?? "",
+          s.long_put_strike ?? "",
+          s.short_call_strike ?? "",
+          s.long_call_strike ?? "",
+          s.quantity,
+          s.entry_credit,
+          s.current_mark,
+          s.max_loss,
+          s.realized_pnl,
+          s.unrealized_pnl,
+          s.status,
+          csvCell(s.close_reason),
+          s.opened_at,
+          s.closed_at ?? "",
+        ].join(",")
+      );
+      return new Response([header, ...lines].join("\n"), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="optionsbot-trades-${mode}.csv"`,
+          "Cache-Control": "no-store",
+        },
+      });
     }
 
     return json({ error: `Not found: ${method} ${path}` }, 404);

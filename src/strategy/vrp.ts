@@ -1,11 +1,13 @@
 import type { BrokerAdapter } from "../brokers/interface";
 import {
   addAuditLog,
+  enrichSnapshotsWithHistoricalIvRank,
   getConfig,
   getSpreadById,
   listSpreads,
   listWorkingOrders,
   recordEquitySnapshot,
+  recordVrpSnapshots,
   upsertSpread,
   upsertWorkingOrder,
 } from "../db/repository";
@@ -613,14 +615,22 @@ export async function runVrpCycle(
     );
   }
 
-  // STEP 4: VRP Entry Scanner
-  if (canOpenNew) {
-    const snapshots = await broker.getUnderlyingSnapshots(
-      config.underlyings,
-      config.min_vrp_edge,
-      config.min_iv_rank
-    );
+  // STEP 4: VRP Snapshot Logging & Entry Scanner
+  const rawSnapshots = await broker.getUnderlyingSnapshots(
+    config.underlyings,
+    config.min_vrp_edge,
+    config.min_iv_rank
+  );
+  const snapshots = await enrichSnapshotsWithHistoricalIvRank(
+    env.DB,
+    broker.mode,
+    rawSnapshots,
+    config.min_vrp_edge,
+    config.min_iv_rank
+  );
+  await recordVrpSnapshots(env.DB, broker.mode, ts, snapshots);
 
+  if (canOpenNew) {
     // Prioritize highest VRP edge first
     const eligible = snapshots
       .filter((u) => u.eligible)
@@ -801,7 +811,7 @@ export async function runVrpCycle(
       env.DB,
       "INFO",
       "CYCLE",
-      `Cycle (${options?.triggerSource ?? "cron"}) completed — no new orders (${skippedReasons[0] ?? "all filters checked"})`,
+      `Cycle (${options?.triggerSource ?? "cron"}) completed — no new orders (${skippedReasons.length > 0 ? skippedReasons.join(" · ") : "all filters checked"})`,
       { skipped_reasons: skippedReasons }
     );
   }

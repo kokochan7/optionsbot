@@ -3,8 +3,32 @@
 
   let currentState = null;
   let toastTimer = null;
+  let cycleBusy = false;
 
   const $ = (id) => document.getElementById(id);
+
+  function isDark() {
+    return document.documentElement.getAttribute("data-theme") === "dark";
+  }
+
+  function syncThemeIcon() {
+    const icon = $("theme-icon");
+    if (icon) icon.textContent = isDark() ? "☀" : "☾";
+  }
+
+  function toggleTheme() {
+    const nextDark = !isDark();
+    if (nextDark) {
+      document.documentElement.setAttribute("data-theme", "dark");
+    } else {
+      document.documentElement.removeAttribute("data-theme");
+    }
+    try {
+      localStorage.setItem("optionsbot-theme", nextDark ? "dark" : "light");
+    } catch {}
+    syncThemeIcon();
+    if (currentState) renderEquityChart(currentState.equity_curve);
+  }
 
   function fmtMoney(v, signed = false) {
     const n = Number(v || 0);
@@ -51,7 +75,7 @@
     el.textContent = msg;
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 3600);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 3400);
   }
 
   async function api(path, options = {}) {
@@ -91,21 +115,25 @@
       return;
     }
 
+    const dark = isDark();
+    const gridStroke = dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.07)";
+    const labelColor = dark ? "#8e8e93" : "#86868b";
+
     const W = 600;
-    const H = 220;
+    const H = 200;
     const padL = 62;
-    const padR = 16;
-    const padT = 18;
-    const padB = 28;
+    const padR = 14;
+    const padT = 14;
+    const padB = 22;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
     const vals = points.map((p) => Number(p.equity));
     const minRaw = Math.min(...vals);
     const maxRaw = Math.max(...vals);
-    const span = Math.max(250, maxRaw - minRaw);
-    const minY = minRaw - span * 0.12;
-    const maxY = maxRaw + span * 0.12;
+    const span = Math.max(200, maxRaw - minRaw);
+    const minY = minRaw - span * 0.14;
+    const maxY = maxRaw + span * 0.14;
 
     const xFor = (i) =>
       points.length === 1
@@ -116,8 +144,9 @@
     const polyPoints = points.map((p, i) => `${xFor(i).toFixed(1)},${yFor(p.equity).toFixed(1)}`).join(" ");
     const first = vals[0];
     const last = vals[vals.length - 1];
-    const lineColor = last >= first ? "#116b43" : "#b42318";
-    const fillColor = last >= first ? "rgba(17,107,67,0.08)" : "rgba(180,35,24,0.08)";
+    const up = last >= first;
+    const lineColor = up ? (dark ? "#30d158" : "#1e7e34") : (dark ? "#ff453a" : "#d70015");
+    const gradId = up ? "eqGradUp" : "eqGradDown";
 
     const areaPath =
       points.length > 1
@@ -131,8 +160,8 @@
       .map((t) => {
         const y = yFor(t).toFixed(1);
         return `
-          <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#eae7de" stroke-width="1" />
-          <text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" fill="#78746a" font-size="10.5" font-family="IBM Plex Mono, monospace">$${Math.round(t).toLocaleString()}</text>
+          <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${gridStroke}" stroke-width="1" />
+          <text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" fill="${labelColor}" font-size="10.5" font-family="ui-monospace, SF Mono, Menlo, monospace">$${Math.round(t).toLocaleString()}</text>
         `;
       })
       .join("");
@@ -147,9 +176,15 @@
 
     wrap.innerHTML = `
       <svg class="equity-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Account equity curve">
+        <defs>
+          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${lineColor}" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="${lineColor}" stop-opacity="0.01" />
+          </linearGradient>
+        </defs>
         ${gridHtml}
-        ${areaPath ? `<path d="${areaPath}" fill="${fillColor}" />` : ""}
-        ${points.length > 1 ? `<polyline fill="none" stroke="${lineColor}" stroke-width="2" points="${polyPoints}" />` : ""}
+        ${areaPath ? `<path d="${areaPath}" fill="url(#${gradId})" />` : ""}
+        ${points.length > 1 ? `<polyline fill="none" stroke="${lineColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${polyPoints}" />` : ""}
         ${dotsHtml}
       </svg>
     `;
@@ -157,6 +192,10 @@
 
   function renderVrpScanner(state) {
     $("vrp-filter-label").textContent = `Min VRP ${fmtPct(state.config.min_vrp_edge, 1)} · IVR ≥ ${state.config.min_iv_rank}`;
+    const histBadge = $("vrp-history-badge");
+    if (histBadge) {
+      histBadge.textContent = `${state.stats.vrp_history_rows || 0} logged`;
+    }
     const body = $("vrp-table-body");
     if (!state.underlyings || state.underlyings.length === 0) {
       body.innerHTML = '<tr><td colspan="7" class="empty-cell">No underlyings configured.</td></tr>';
@@ -164,10 +203,10 @@
     }
     body.innerHTML = state.underlyings
       .map((u) => {
-        const edgeClass = u.vrp_edge >= state.config.min_vrp_edge ? "pnl-pos" : "muted-sm";
+        const edgeClass = u.vrp_edge >= state.config.min_vrp_edge ? "pnl-pos" : "";
         const badge = u.eligible
-          ? '<span class="status-tag tag-positive">ELIGIBLE</span>'
-          : `<span class="status-tag tag-neutral" title="${escapeHtml(u.reason)}">SKIP</span>`;
+          ? '<span class="pill pill-positive">ELIGIBLE</span>'
+          : `<span class="pill pill-neutral" title="${escapeHtml(u.reason)}">SKIP</span>`;
         return `
           <tr>
             <td class="mono"><strong>${escapeHtml(u.symbol)}</strong></td>
@@ -195,7 +234,7 @@
 
     if (active.length === 0) {
       body.innerHTML =
-        '<tr><td colspan="10" class="empty-cell">No active spreads. Click "Run VRP Cycle" to scan and place passive mid-price orders.</td></tr>';
+        '<tr><td colspan="10" class="empty-cell">No active spreads. Bot checks automatically every 5 min during market hours.</td></tr>';
       return;
     }
 
@@ -207,17 +246,17 @@
             : 0;
         const pnlClass = s.unrealized_pnl >= 0 ? "pnl-pos" : "pnl-neg";
         const w = workingBySpread.get(s.id);
-        let statusBadge = '<span class="status-tag tag-positive">OPEN</span>';
+        let statusBadge = '<span class="pill pill-positive">OPEN</span>';
         if (s.status === "pending_open") {
-          statusBadge = `<span class="status-tag tag-warn">WORKING OPEN ${w ? `(${w.walk_attempts}w)` : ""}</span>`;
+          statusBadge = `<span class="pill pill-warn">WORKING ${w ? `(${w.walk_attempts}w)` : ""}</span>`;
         } else if (s.status === "pending_close") {
-          statusBadge = `<span class="status-tag tag-info">WORKING CLOSE ${w ? `(${w.walk_attempts}w)` : ""}</span>`;
+          statusBadge = `<span class="pill pill-info">CLOSING ${w ? `(${w.walk_attempts}w)` : ""}</span>`;
         }
 
         const actionBtn =
           s.status === "open"
             ? `<button class="btn btn-secondary btn-xs" data-close-spread="${escapeHtml(s.id)}" type="button">Close</button>`
-            : '<span class="muted-sm">--</span>';
+            : '<span class="card-sub">--</span>';
 
         return `
           <tr>
@@ -228,7 +267,7 @@
             <td class="num">$${Number(s.current_mark).toFixed(2)}</td>
             <td class="num ${pnlClass}">${fmtMoney(s.unrealized_pnl, true)} (${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(0)}%)</td>
             <td class="num">${fmtMoney(s.max_loss)}</td>
-            <td class="num">Δ ${Number(s.net_delta).toFixed(1)} / Θ ${Number(s.net_theta).toFixed(1)}</td>
+            <td class="num hide-sm">Δ ${Number(s.net_delta).toFixed(1)} / Θ ${Number(s.net_theta).toFixed(1)}</td>
             <td>${statusBadge}</td>
             <td class="num">${actionBtn}</td>
           </tr>
@@ -254,13 +293,13 @@
         const vrp = s.entry_iv - s.entry_rv;
         return `
           <tr>
-            <td class="mono muted-sm">${fmtTime(s.closed_at)}</td>
+            <td class="mono">${fmtTime(s.closed_at)}</td>
             <td class="mono"><strong>${escapeHtml(spreadLabel(s))}</strong></td>
             <td class="num">${s.quantity}</td>
             <td class="num">$${Number(s.entry_credit).toFixed(2)}</td>
             <td class="num">$${Number(s.current_mark).toFixed(2)}</td>
             <td class="num ${pnlClass}">${fmtMoney(s.realized_pnl, true)}</td>
-            <td class="num">${fmtPct(vrp, 1, true)}</td>
+            <td class="num hide-sm">${fmtPct(vrp, 1, true)}</td>
             <td>${escapeHtml(s.close_reason || "Closed")}</td>
           </tr>
         `;
@@ -301,19 +340,19 @@
       return;
     }
     const levelTag = (lvl) => {
-      if (lvl === "TRADE") return "tag-positive";
-      if (lvl === "RISK" || lvl === "ERROR") return "tag-negative";
-      if (lvl === "WARN") return "tag-warn";
-      return "tag-neutral";
+      if (lvl === "TRADE") return "pill-positive";
+      if (lvl === "RISK" || lvl === "ERROR") return "pill-negative";
+      if (lvl === "WARN") return "pill-warn";
+      return "pill-neutral";
     };
     list.innerHTML = logs
       .map(
         (l) => `
       <div class="log-item">
         <div class="log-meta">
-          <span class="status-tag ${levelTag(l.level)}">${escapeHtml(l.level)}</span>
-          <span class="mono muted-sm">${escapeHtml(l.category)}</span>
-          <span class="mono muted-sm">${fmtTime(l.ts)}</span>
+          <span class="pill ${levelTag(l.level)}">${escapeHtml(l.level)}</span>
+          <span class="mono card-sub">${escapeHtml(l.category)}</span>
+          <span class="mono card-sub">${fmtTime(l.ts)}</span>
         </div>
         <div class="log-msg">${escapeHtml(l.message)}</div>
       </div>`
@@ -324,33 +363,18 @@
   function renderChecklist(state) {
     const isLive = state.broker_mode === "tradier_live" || state.broker_mode === "alpaca_live";
     const items = [
+      { label: "Cloudflare D1 Database", ok: true, text: "CONNECTED" },
+      { label: "VRP History Logged", ok: true, text: `${state.stats.vrp_history_rows || 0} ROWS` },
+      { label: "Broker Mode", ok: !isLive, text: state.broker_mode.toUpperCase().replaceAll("_", " ") },
+      { label: "Live Safety Lock", ok: !state.allow_live_trading, text: state.allow_live_trading ? "UNLOCKED" : "LOCKED" },
       {
-        label: "Cloudflare D1 Database",
-        ok: true,
-        text: "CONNECTED",
-      },
-      {
-        label: "Broker Mode",
-        ok: !isLive,
-        text: state.broker_mode.toUpperCase().replaceAll("_", " "),
-      },
-      {
-        label: "Live Trading Safety Lock",
-        ok: !state.allow_live_trading,
-        text: state.allow_live_trading ? "UNLOCKED" : "LOCKED (SAFE)",
-      },
-      {
-        label: "Cloudflare Access (Zero Trust)",
+        label: "Cloudflare Zero Trust",
         ok: state.auth_status.cf_access_enabled,
         text: state.auth_status.cf_access_enabled
           ? state.auth_status.cf_access_email || "PROTECTED"
-          : "NOT ENABLED YET",
+          : "NOT DETECTED",
       },
-      {
-        label: "Cron Trigger Schedule",
-        ok: true,
-        text: "*/5 13-20 UTC MON-FRI",
-      },
+      { label: "Cron Schedule", ok: true, text: "EVERY 5M M-F" },
     ];
 
     $("checklist-items").innerHTML = items
@@ -358,7 +382,7 @@
         (it) => `
       <li>
         <span>${escapeHtml(it.label)}</span>
-        <span class="status-tag ${it.ok ? "tag-positive" : "tag-warn"}">${escapeHtml(it.text)}</span>
+        <span class="pill ${it.ok ? "pill-positive" : "pill-warn"}">${escapeHtml(it.text)}</span>
       </li>`
       )
       .join("");
@@ -369,20 +393,19 @@
     const isSim = state.broker_mode === "simulator";
     const isLive = state.broker_mode === "tradier_live" || state.broker_mode === "alpaca_live";
 
-    // Top bar badges
     const modeBadge = $("broker-mode-badge");
     modeBadge.textContent = state.broker_mode.toUpperCase().replaceAll("_", " ");
-    modeBadge.className = `status-tag ${isLive ? "tag-negative" : isSim ? "tag-warn" : "tag-info"}`;
+    modeBadge.className = `pill ${isLive ? "pill-negative" : isSim ? "pill-warn" : "pill-info"}`;
 
     const clockBadge = $("market-clock-badge");
-    clockBadge.textContent = `MARKET: ${state.market_clock.state.toUpperCase()}`;
-    clockBadge.className = `status-tag ${state.market_clock.is_open ? "tag-positive" : "tag-neutral"}`;
+    clockBadge.textContent = state.market_clock.is_open ? "OPEN" : state.market_clock.state.toUpperCase();
+    clockBadge.className = `pill ${state.market_clock.is_open ? "pill-positive" : "pill-neutral"}`;
 
     const simDayBadge = $("sim-day-badge");
     const simStepBtn = $("btn-sim-step");
     const simResetBlock = $("sim-reset-block");
     if (isSim) {
-      simDayBadge.textContent = `SIM DAY +${state.account.sim_day_offset || 0}`;
+      simDayBadge.textContent = `DAY +${state.account.sim_day_offset || 0}`;
       simDayBadge.classList.remove("hidden");
       simStepBtn.classList.remove("hidden");
       simResetBlock.classList.remove("hidden");
@@ -392,30 +415,28 @@
       simResetBlock.classList.add("hidden");
     }
 
-    // Kill switch button + alert banner
     const ksBtn = $("btn-kill-switch");
     const banner = $("banner-alert");
     if (state.config.bot_enabled) {
-      ksBtn.textContent = "Pause Bot (Kill Switch)";
+      ksBtn.textContent = "Pause";
       ksBtn.className = "btn btn-danger";
       ksBtn.setAttribute("aria-pressed", "false");
       if (!state.auth_status.cf_access_enabled && isLive) {
         banner.textContent =
-          "Warning: Live broker mode is active without Cloudflare Access Zero Trust detected on this request.";
+          "Warning: Live broker mode is active without Cloudflare Access Zero Trust detected.";
         banner.className = "banner banner-risk";
       } else {
         banner.className = "banner hidden";
       }
     } else {
-      ksBtn.textContent = "Resume Bot (Paused)";
+      ksBtn.textContent = "Resume";
       ksBtn.className = "btn btn-positive";
       ksBtn.setAttribute("aria-pressed", "true");
       banner.textContent =
-        "KILL SWITCH ENGAGED — New VRP entries are paused. Existing open spreads are still monitored for stop-loss and pin-risk exits.";
+        "KILL SWITCH ENGAGED — Automated entries paused. Open spreads remain monitored for exits.";
       banner.className = "banner banner-risk";
     }
 
-    // KPI strip
     const totalPnl = Number(state.account.realized_pnl) + Number(state.account.unrealized_pnl);
     $("kpi-equity").textContent = fmtMoney(state.account.equity);
     $("kpi-cash").textContent = `Cash ${fmtMoney(state.account.cash)} · BP ${fmtMoney(state.account.buying_power)}`;
@@ -431,7 +452,7 @@
     const bpBar = $("kpi-bp-bar");
     bpBar.style.width = `${Math.min(100, bpPct)}%`;
     bpBar.className = `bp-bar-fill ${bpPct >= state.config.max_buying_power_pct * 90 ? "bp-high" : ""}`;
-    $("kpi-bp-dollars").textContent = `${fmtMoney(state.account.buying_power_used)} / ${fmtMoney(bpCapDollars)} cap`;
+    $("kpi-bp-dollars").textContent = `${fmtMoney(state.account.buying_power_used)} / ${fmtMoney(bpCapDollars)}`;
 
     const g = state.portfolio_greeks;
     $("kpi-theta").textContent = `Θ ${g.net_theta >= 0 ? "+" : ""}$${g.net_theta.toFixed(1)}/d`;
@@ -439,7 +460,7 @@
 
     $("kpi-spreads").textContent = `${state.stats.open_spreads} / ${state.config.max_open_spreads}`;
     const wr = state.stats.win_rate === null ? "--" : `${(state.stats.win_rate * 100).toFixed(0)}%`;
-    $("kpi-winrate").textContent = `Win Rate ${wr} · ${state.stats.working_orders} working`;
+    $("kpi-winrate").textContent = `Win ${wr} · ${state.stats.working_orders} working`;
 
     renderEquityChart(state.equity_curve);
     renderVrpScanner(state);
@@ -470,10 +491,16 @@
     }
   }
 
-  // Event bindings
-  document.querySelectorAll(".tab").forEach((btn) => {
+  function setCycleBusy(busy) {
+    cycleBusy = busy;
+    $("btn-run-cycle").disabled = busy;
+    $("btn-sim-step").disabled = busy;
+  }
+
+  // Segmented control navigation
+  document.querySelectorAll(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach((b) => {
+      document.querySelectorAll(".seg-btn").forEach((b) => {
         b.classList.remove("active");
         b.setAttribute("aria-selected", "false");
       });
@@ -484,16 +511,11 @@
     });
   });
 
-  $("btn-refresh").addEventListener("click", () => {
-    loadState().then(() => showToast("Refreshed state from D1"));
-  });
+  $("btn-theme").addEventListener("click", toggleTheme);
 
-  let cycleBusy = false;
-  function setCycleBusy(busy) {
-    cycleBusy = busy;
-    $("btn-run-cycle").disabled = busy;
-    $("btn-sim-step").disabled = busy;
-  }
+  $("btn-refresh").addEventListener("click", () => {
+    loadState().then(() => showToast("Refreshed from D1"));
+  });
 
   $("btn-run-cycle").addEventListener("click", async () => {
     if (cycleBusy) return;
@@ -502,7 +524,7 @@
       const res = await api("/api/run-cycle", { method: "POST", body: JSON.stringify({}) });
       const r = res.report;
       showToast(
-        `Cycle done: ${r.positions_opened} opened, ${r.positions_closed} closed, ${r.orders_walked} walked`
+        `Cycle: ${r.positions_opened} opened, ${r.positions_closed} closed, ${r.orders_walked} walked`
       );
       await loadState();
     } catch (err) {
@@ -522,7 +544,7 @@
       });
       const r = res.report;
       showToast(
-        `Advanced +1 sim day: ${r.positions_opened} opened, ${r.positions_closed} closed, ${r.orders_filled} filled`
+        `+1 Day: ${r.positions_opened} opened, ${r.positions_closed} closed, ${r.orders_filled} filled`
       );
       await loadState();
     } catch (err) {
@@ -540,7 +562,7 @@
         method: "POST",
         body: JSON.stringify({ bot_enabled: nextEnabled, close_all: false }),
       });
-      showToast(nextEnabled ? "Bot resumed" : "Kill Switch engaged — entries paused");
+      showToast(nextEnabled ? "Bot resumed" : "Kill Switch engaged");
       await loadState();
     } catch (err) {
       showToast(`Error: ${err.message}`);
@@ -554,7 +576,7 @@
         method: "POST",
         body: JSON.stringify({ bot_enabled: false, close_all: true }),
       });
-      showToast(`Kill Switch engaged. Initiated close on ${res.closed_initiated} spread(s).`);
+      showToast(`Paused & initiated close on ${res.closed_initiated} spread(s).`);
       await loadState();
     } catch (err) {
       showToast(`Error: ${err.message}`);
@@ -620,7 +642,7 @@
 
     try {
       await api("/api/config", { method: "POST", body: JSON.stringify(payload) });
-      showToast("Strategy parameters saved to D1");
+      showToast("Strategy parameters saved");
       await loadState();
     } catch (err) {
       showToast(`Save failed: ${err.message}`);
@@ -631,7 +653,7 @@
     if (!confirm("Reset all VRP strategy parameters back to original defaults?")) return;
     try {
       await api("/api/config/reset", { method: "POST" });
-      showToast("Strategy parameters reset to defaults");
+      showToast("Parameters reset to defaults");
       await loadState();
     } catch (err) {
       showToast(`Reset failed: ${err.message}`);
@@ -642,6 +664,7 @@
     if (currentState) renderAuditLogs(currentState);
   });
 
+  syncThemeIcon();
   loadState();
 
   setInterval(() => {

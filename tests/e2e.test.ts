@@ -122,7 +122,24 @@ describe("Worker API + D1 + Simulator end-to-end lifecycle", () => {
     expect(cfgReset.data.config.target_delta).toBe(0.2);
     expect(cfgReset.data.config.spread_width).toBe(5);
     expect(cfgReset.data.config.min_credit_pct_width).toBe(0.16);
-    expect(afterCycles.data.version).toBe("0.2.4");
+    expect(afterCycles.data.version).toBe("0.3.0");
+    expect(afterCycles.data.stats.vrp_history_rows).toBe(15);
+
+    const vrpCsvRes = await worker.fetch(
+      new Request("https://optionsbot.kennykao.workers.dev/api/export/vrp.csv"),
+      env
+    );
+    expect(vrpCsvRes.status).toBe(200);
+    const vrpCsvText = await vrpCsvRes.text();
+    expect(vrpCsvText).toContain("ts,broker_mode,symbol,spot,iv,rv20,vrp_edge,iv_rank");
+    expect(vrpCsvText.split("\n").length).toBeGreaterThan(10);
+
+    const tradesCsvRes = await worker.fetch(
+      new Request("https://optionsbot.kennykao.workers.dev/api/export/trades.csv"),
+      env
+    );
+    expect(tradesCsvRes.status).toBe(200);
+    expect(await tradesCsvRes.text()).toContain("id,broker_mode,underlying,strategy_type");
 
     // 4. Engage Kill Switch with close_all=true
     const ks = await callApi<{ ok: boolean; config: { bot_enabled: boolean } }>(

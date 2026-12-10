@@ -6,6 +6,8 @@ import type {
   EquitySnapshotRecord,
   SpreadRecord,
   StrategyType,
+  UnderlyingSnapshot,
+  VrpHistoryRecord,
   WorkingOrderRecord,
 } from "../types";
 
@@ -155,6 +157,18 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       sim_day_offset INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS vrp_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts TEXT NOT NULL,
+      broker_mode TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      spot REAL NOT NULL,
+      iv REAL NOT NULL,
+      rv20 REAL NOT NULL,
+      vrp_edge REAL NOT NULL,
+      iv_rank REAL NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_vrp_history_lookup ON vrp_history(broker_mode, symbol, id DESC)`,
   ];
 
   await db.batch(statements.map((sql) => db.prepare(sql)));
@@ -536,4 +550,101 @@ export async function listAuditLogs(
     .bind(limit)
     .all<AuditLogRecord>();
   return res.results ?? [];
+}
+
+export async function recordVrpSnapshots(
+  db: D1Database,
+  brokerMode: BrokerMode,
+  ts: string,
+  snapshots: UnderlyingSnapshot[]
+): Promise<void> {
+  if (snapshots.length === 0) return;
+  await ensureSchema(db);
+  const stmts = snapshots.map((u) =>
+    db
+      .prepare(
+        `INSERT INTO vrp_history (ts, broker_mode, symbol, spot, iv, rv20, vrp_edge, iv_rank)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(ts, brokerMode, u.symbol, u.spot, u.iv, u.rv20, u.vrp_edge, u.iv_rank)
+  );
+  await db.batch(stmts);
+}
+
+export async function listVrpHistory(
+  db: D1Database,
+  brokerMode: BrokerMode,
+  limit = 2000
+): Promise<VrpHistoryRecord[]> {
+  await ensureSchema(db);
+  const res = await db
+    .prepare(
+      "SELECT * FROM vrp_history WHERE broker_mode = ? ORDER BY id DESC LIMIT ?"
+    )
+    .bind(brokerMode, limit)
+    .all<VrpHistoryRecord>();
+  return res.results ?? [];
+}
+
+export async function countVrpHistory(
+  db: D1Database,
+  brokerMode: BrokerMode
+): Promise<number> {
+  await ensureSchema(db);
+  const row = await db
+    .prepare("SELECT COUNT(*) AS cnt FROM vrp_history WHERE broker_mode = ?")
+    .bind(brokerMode)
+    .first<{ cnt: number }>();
+  return Number(row?.cnt ?? 0);
+}
+
+/**
+ * Replaces proxy IV Rank with real historical IV Rank once D1 has collected
+ * at least 10 observations for a symbol: IVR = (iv - minIv) / (maxIv - minIv) * 100.
+ */
+export async function enrichSnapshotsWithHistoricalIvRank(
+  db: D1Database,
+  brokerMode: BrokerMode,
+  snapshots: UnderlyingSnapshot[],
+  minVrpEdge: number,
+  minIvRank: number
+): Promise<UnderlyingSnapshot[]> {
+  if (snapshots.length === 0) return snapshots;
+  await ensureSchema(db);
+  const statsRes = await db
+    .prepare(
+      `SELECT symbol, COUNT(*) AS cnt, MIN(iv) AS min_iv, MAX(iv) AS max_iv
+       FROM vrp_history
+       WHERE broker_mode = ?
+       GROUP BY symbol`
+    )
+    .bind(brokerMode)
+    .all<{ symbol: string; cnt: number; min_iv: number; max_iv: number }>();
+
+  const bySym = new Map<string, { cnt: number; min_iv: number; max_iv: number }>();
+  for (const r of statsRes.results ?? []) {
+    bySym.set(r.symbol, r);
+  }
+
+  return snapshots.map((u) => {
+    const st = bySym.get(u.symbol);
+    if (!st || Number(st.cnt) < 10) return u;
+    const minIv = Math.min(Number(st.min_iv), u.iv);
+    const maxIv = Math.max(Number(st.max_iv), u.iv);
+    const span = maxIv - minIv;
+    const realIvr =
+      span > 0.002 ? Math.max(0, Math.min(100, Math.round(((u.iv - minIv) / span) * 100))) : u.iv_rank;
+    const eligible = u.vrp_edge >= minVrpEdge && realIvr >= minIvRank;
+    const reason = eligible
+      ? "VRP edge & IV rank pass"
+      : u.vrp_edge < minVrpEdge
+      ? `VRP ${(u.vrp_edge * 100).toFixed(1)}% < ${(minVrpEdge * 100).toFixed(1)}% min`
+      : `IVR ${realIvr} < ${minIvRank} min`;
+    return {
+      ...u,
+      iv_rank: realIvr,
+      eligible,
+      reason,
+    };
+  });
 }

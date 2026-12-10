@@ -199,6 +199,18 @@ export interface CycleReport {
   account: AccountSummary;
 }
 
+export interface VrpHistoryRecord {
+  id: number;
+  ts: string;
+  broker_mode: string;
+  symbol: string;
+  spot: number;
+  iv: number;
+  rv20: number;
+  vrp_edge: number;
+  iv_rank: number;
+}
+
 export interface DashboardState {
   version: string;
   ts: string;
@@ -224,6 +236,7 @@ export interface DashboardState {
     closed_spreads: number;
     win_rate: number | null;
     buying_power_used_pct: number;
+    vrp_history_rows: number;
   };
   underlyings: UnderlyingSnapshot[];
   spreads: SpreadRecord[];

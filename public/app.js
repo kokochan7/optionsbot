@@ -455,7 +455,7 @@
     }
     const syncEl = $("app-synced-at");
     if (syncEl) {
-      syncEl.textContent = `Synced ${fmtTime(state.ts)}`;
+      syncEl.textContent = `Auto-refresh 60s · Synced ${fmtTime(state.ts)}`;
     }
   }
 
@@ -643,4 +643,10 @@
   });
 
   loadState();
+
+  setInterval(() => {
+    if (document.visibilityState === "visible" && !cycleBusy) {
+      loadState();
+    }
+  }, 60_000);
 })();

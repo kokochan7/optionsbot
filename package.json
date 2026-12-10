@@ -1,6 +1,6 @@
 {
   "name": "optionsbot",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "Systematic Volatility Risk Premium (VRP) Options Bot & Dashboard on Cloudflare Workers + D1",
   "type": "module",

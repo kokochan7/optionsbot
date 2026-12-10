@@ -106,58 +106,98 @@ export class AlpacaBroker implements BrokerAdapter {
     minVrpEdge: number,
     minIvRank: number
   ): Promise<UnderlyingSnapshot[]> {
-    const snapshots: UnderlyingSnapshot[] = [];
+    if (symbols.length === 0) return [];
     const start = new Date(Date.now() - 40 * 86_400_000).toISOString();
+    const symParam = encodeURIComponent(symbols.join(","));
 
-    for (const sym of symbols) {
-      let spot = 0;
-      let rv20 = 0.18;
-      try {
-        const bars = await this.request<{ bars?: Array<{ c: number }> }>(
-          this.dataUrl,
-          `/v2/stocks/${encodeURIComponent(sym)}/bars?timeframe=1Day&start=${encodeURIComponent(start)}&limit=25&feed=iex`
-        );
-        const closes = (bars.bars ?? []).map((b) => Number(b.c)).filter((c) => c > 0);
-        if (closes.length > 0) spot = closes[closes.length - 1]!;
-        if (closes.length >= 5) rv20 = realizedVolatility(closes.slice(-21));
-      } catch {
-        continue;
+    // 1. Fetch live spot quotes + 20-day daily bars in parallel (2 batch calls total)
+    const [liveSnapResp, barsResp] = await Promise.all([
+      this.request<
+        Record<
+          string,
+          {
+            latestTrade?: { p?: number };
+            latestQuote?: { bp?: number; ap?: number };
+            dailyBar?: { c?: number };
+            prevDailyBar?: { c?: number };
+          }
+        >
+      >(this.dataUrl, `/v2/stocks/snapshots?symbols=${symParam}&feed=iex`).catch(() => ({})),
+      this.request<{ bars?: Record<string, Array<{ c: number }>> }>(
+        this.dataUrl,
+        `/v2/stocks/bars?symbols=${symParam}&timeframe=1Day&start=${encodeURIComponent(start)}&limit=200&feed=iex`
+      ).catch(() => ({ bars: {} })),
+    ]);
+
+    const liveSnaps = liveSnapResp as Record<
+      string,
+      {
+        latestTrade?: { p?: number };
+        latestQuote?: { bp?: number; ap?: number };
+        dailyBar?: { c?: number };
+        prevDailyBar?: { c?: number };
       }
-      if (spot <= 0) continue;
+    >;
+    const barsBySym: Record<string, Array<{ c: number }>> =
+      (barsResp as { bars?: Record<string, Array<{ c: number }>> }).bars ?? {};
 
-      let atmIv = rv20 + 0.02;
-      try {
-        const chain = await this.getOptionChain(sym, 25, 50);
-        const puts = chain.filter((c) => c.kind === "put" && c.iv > 0);
-        if (puts.length > 0) {
-          puts.sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot));
-          atmIv = puts[0]!.iv;
+    // 2. Fetch ATM IV for each underlying in parallel
+    const results = await Promise.all(
+      symbols.map(async (sym): Promise<UnderlyingSnapshot | null> => {
+        const snap = liveSnaps[sym];
+        const symBars = (barsBySym[sym] ?? []).map((b) => Number(b.c)).filter((c) => c > 0);
+        const quoteMid =
+          snap?.latestQuote?.bp && snap?.latestQuote?.ap
+            ? (snap.latestQuote.bp + snap.latestQuote.ap) / 2
+            : 0;
+        const spot =
+          Number(snap?.latestTrade?.p ?? 0) ||
+          quoteMid ||
+          Number(snap?.dailyBar?.c ?? 0) ||
+          Number(snap?.prevDailyBar?.c ?? 0) ||
+          (symBars.length > 0 ? symBars[symBars.length - 1]! : 0);
+
+        if (spot <= 0) return null;
+
+        let rv20 = 0.18;
+        if (symBars.length >= 5) {
+          rv20 = realizedVolatility(symBars.slice(-21));
         }
-      } catch {
-        // Fallback IV
-      }
 
-      const vrpEdge = Number((atmIv - rv20).toFixed(4));
-      const ivRank = Math.max(0, Math.min(100, Math.round(50 + (vrpEdge / 0.1) * 50)));
-      const eligible = vrpEdge >= minVrpEdge && ivRank >= minIvRank;
+        let atmIv = rv20 + 0.02;
+        try {
+          const chain = await this.getOptionChain(sym, 25, 50);
+          const puts = chain.filter((c) => c.kind === "put" && c.iv > 0);
+          if (puts.length > 0) {
+            puts.sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot));
+            atmIv = puts[0]!.iv;
+          }
+        } catch {
+          // Fallback IV
+        }
 
-      snapshots.push({
-        symbol: sym,
-        spot: roundCents(spot),
-        iv: Number(atmIv.toFixed(4)),
-        rv20: Number(rv20.toFixed(4)),
-        vrp_edge: vrpEdge,
-        iv_rank: ivRank,
-        eligible,
-        reason: eligible
-          ? "VRP edge & IV rank pass"
-          : vrpEdge < minVrpEdge
-          ? `VRP ${(vrpEdge * 100).toFixed(1)}% < ${(minVrpEdge * 100).toFixed(1)}% min`
-          : `IVR ${ivRank} < ${minIvRank} min`,
-      });
-    }
+        const vrpEdge = Number((atmIv - rv20).toFixed(4));
+        const ivRank = Math.max(0, Math.min(100, Math.round(50 + (vrpEdge / 0.1) * 50)));
+        const eligible = vrpEdge >= minVrpEdge && ivRank >= minIvRank;
 
-    return snapshots;
+        return {
+          symbol: sym,
+          spot: roundCents(spot),
+          iv: Number(atmIv.toFixed(4)),
+          rv20: Number(rv20.toFixed(4)),
+          vrp_edge: vrpEdge,
+          iv_rank: ivRank,
+          eligible,
+          reason: eligible
+            ? "VRP edge & IV rank pass"
+            : vrpEdge < minVrpEdge
+            ? `VRP ${(vrpEdge * 100).toFixed(1)}% < ${(minVrpEdge * 100).toFixed(1)}% min`
+            : `IVR ${ivRank} < ${minIvRank} min`,
+        };
+      })
+    );
+
+    return results.filter((x): x is UnderlyingSnapshot => x !== null);
   }
 
   async getOptionChain(

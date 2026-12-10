@@ -19,6 +19,7 @@ export class AlpacaBroker implements BrokerAdapter {
   readonly mode: BrokerMode;
   private readonly tradingUrl: string;
   private readonly dataUrl = "https://data.alpaca.markets";
+  private readonly spotCache = new Map<string, number>();
 
   constructor(
     private readonly apiKey: string,
@@ -158,6 +159,7 @@ export class AlpacaBroker implements BrokerAdapter {
           (symBars.length > 0 ? symBars[symBars.length - 1]! : 0);
 
         if (spot <= 0) return null;
+        this.spotCache.set(sym, spot);
 
         let rv20 = 0.18;
         if (symBars.length >= 5) {
@@ -200,6 +202,35 @@ export class AlpacaBroker implements BrokerAdapter {
     return results.filter((x): x is UnderlyingSnapshot => x !== null);
   }
 
+  private async getSpotPrice(symbol: string): Promise<number> {
+    const cached = this.spotCache.get(symbol);
+    if (cached && cached > 0) return cached;
+    try {
+      const snap = await this.request<{
+        latestTrade?: { p?: number };
+        latestQuote?: { bp?: number; ap?: number };
+        dailyBar?: { c?: number };
+        prevDailyBar?: { c?: number };
+      }>(this.dataUrl, `/v2/stocks/${encodeURIComponent(symbol)}/snapshot?feed=iex`);
+      const qMid =
+        snap.latestQuote?.bp && snap.latestQuote?.ap
+          ? (snap.latestQuote.bp + snap.latestQuote.ap) / 2
+          : 0;
+      const spot =
+        Number(snap.latestTrade?.p ?? 0) ||
+        qMid ||
+        Number(snap.dailyBar?.c ?? 0) ||
+        Number(snap.prevDailyBar?.c ?? 0);
+      if (spot > 0) {
+        this.spotCache.set(symbol, spot);
+        return spot;
+      }
+    } catch {
+      // Ignore and fall back to unfiltered chain
+    }
+    return 0;
+  }
+
   async getOptionChain(
     symbol: string,
     minDte: number,
@@ -208,6 +239,12 @@ export class AlpacaBroker implements BrokerAdapter {
     const now = new Date();
     const minExp = new Date(now.getTime() + minDte * 86_400_000).toISOString().slice(0, 10);
     const maxExp = new Date(now.getTime() + maxDte * 86_400_000).toISOString().slice(0, 10);
+    const spot = await this.getSpotPrice(symbol);
+
+    const strikeParams =
+      spot > 0
+        ? `&strike_price_gte=${Math.max(1, Math.floor(spot * 0.80))}&strike_price_lte=${Math.ceil(spot * 1.15)}`
+        : "";
 
     const resp = await this.request<{
       snapshots?: Record<
@@ -220,11 +257,11 @@ export class AlpacaBroker implements BrokerAdapter {
       >;
     }>(
       this.dataUrl,
-      `/v1beta1/options/snapshots/${encodeURIComponent(symbol)}?expiration_date_gte=${minExp}&expiration_date_lte=${maxExp}&limit=100&feed=indicative`
+      `/v1beta1/options/snapshots/${encodeURIComponent(symbol)}?expiration_date_gte=${minExp}&expiration_date_lte=${maxExp}${strikeParams}&limit=1000&feed=indicative`
     );
 
     const todayIso = now.toISOString().slice(0, 10);
-    const contracts: OptionContract[] = [];
+    const allContracts: OptionContract[] = [];
 
     for (const [occ, snap] of Object.entries(resp.snapshots ?? {})) {
       // Parse OCC symbol: e.g. SPY260515P00560000
@@ -238,7 +275,7 @@ export class AlpacaBroker implements BrokerAdapter {
       const ask = Number(snap.latestQuote?.ap ?? 0);
       if (ask <= 0) continue;
 
-      contracts.push({
+      allContracts.push({
         symbol: occ,
         underlying: symbol,
         expiration: exp,
@@ -257,7 +294,26 @@ export class AlpacaBroker implements BrokerAdapter {
       });
     }
 
-    return contracts;
+    if (allContracts.length === 0) return [];
+
+    // Select the single expiration closest to target DTE with the most liquid strikes
+    const targetDte = (minDte + maxDte) / 2;
+    const byExp = new Map<string, OptionContract[]>();
+    for (const c of allContracts) {
+      const list = byExp.get(c.expiration) ?? [];
+      list.push(c);
+      byExp.set(c.expiration, list);
+    }
+
+    const bestExp = Array.from(byExp.entries())
+      .filter(([, list]) => list.length >= 4)
+      .sort((a, b) => {
+        const dteA = a[1][0]?.dte ?? 999;
+        const dteB = b[1][0]?.dte ?? 999;
+        return Math.abs(dteA - targetDte) - Math.abs(dteB - targetDte);
+      })[0];
+
+    return bestExp ? bestExp[1] : allContracts;
   }
 
   async markSpread(spread: SpreadRecord): Promise<{

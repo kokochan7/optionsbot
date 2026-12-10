@@ -226,7 +226,7 @@ export class SimulatorBroker implements BrokerAdapter {
     const center = Math.round(spot / step) * step;
 
     const contracts: OptionContract[] = [];
-    for (let offset = -12; offset <= 12; offset++) {
+    for (let offset = -28; offset <= 28; offset++) {
       const strike = center + offset * step;
       if (strike <= 0) continue;
 

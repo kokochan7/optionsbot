@@ -104,8 +104,14 @@ export function selectCandidateSpread(
     return { candidate: null, reason: "Insufficient liquid put strikes" };
   }
 
-  // Pick short put closest to -target_delta
-  const sortedPuts = [...puts].sort(
+  const minPutStrike = Math.min(...puts.map((p) => p.strike));
+  const eligibleShortPuts = puts.filter((p) => p.strike > minPutStrike);
+  if (eligibleShortPuts.length === 0) {
+    return { candidate: null, reason: "No protective long put strike available" };
+  }
+
+  // Pick short put closest to -target_delta (leaving room for a lower protective strike)
+  const sortedPuts = [...eligibleShortPuts].sort(
     (a, b) =>
       Math.abs(Math.abs(a.delta) - config.target_delta) -
       Math.abs(Math.abs(b.delta) - config.target_delta)
@@ -143,7 +149,12 @@ export function selectCandidateSpread(
     if (calls.length < 2) {
       return { candidate: null, reason: "Insufficient liquid call strikes for Iron Condor" };
     }
-    const sortedCalls = [...calls].sort(
+    const maxCallStrike = Math.max(...calls.map((c) => c.strike));
+    const eligibleShortCalls = calls.filter((c) => c.strike < maxCallStrike);
+    if (eligibleShortCalls.length === 0) {
+      return { candidate: null, reason: "No protective long call strike available" };
+    }
+    const sortedCalls = [...eligibleShortCalls].sort(
       (a, b) =>
         Math.abs(Math.abs(a.delta) - config.target_delta) -
         Math.abs(Math.abs(b.delta) - config.target_delta)

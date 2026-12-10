@@ -26,7 +26,7 @@
     {
       "binding": "DB",
       "database_name": "optionsbot-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "da92a919-246e-4a4f-bd0a-cf57be237cbc",
       "migrations_dir": "migrations"
     }
   ],

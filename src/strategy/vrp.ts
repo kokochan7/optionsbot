@@ -713,7 +713,21 @@ export async function runVrpCycle(
       .filter((u) => u.eligible)
       .sort((a, b) => b.vrp_edge - a.vrp_edge);
 
+    const EQUITY_BUCKET = new Set([
+      "SPY",
+      "QQQ",
+      "IWM",
+      "DIA",
+      "VTI",
+      "VOO",
+      "XLK",
+      "XLF",
+      "XLE",
+      "SMH",
+    ]);
+
     const openUnderlyings = new Set(activeSpreads.map((s) => s.underlying));
+    let openEquityCount = activeSpreads.filter((s) => EQUITY_BUCKET.has(s.underlying)).length;
     let slotsLeft = config.max_open_spreads - activeSpreads.length;
     let bpLeft = remainingBpBudget;
 
@@ -721,6 +735,12 @@ export async function runVrpCycle(
       if (slotsLeft <= 0 || bpLeft < 100) break;
       if (openUnderlyings.has(u.symbol)) {
         skippedReasons.push(`${u.symbol}: already has an active spread`);
+        continue;
+      }
+      if (EQUITY_BUCKET.has(u.symbol) && openEquityCount >= config.max_equity_spreads) {
+        skippedReasons.push(
+          `${u.symbol}: equity-bucket cap reached (${openEquityCount}/${config.max_equity_spreads})`
+        );
         continue;
       }
 
@@ -853,6 +873,7 @@ export async function runVrpCycle(
       slotsLeft--;
       bpLeft -= newSpread.max_loss;
       openUnderlyings.add(u.symbol);
+      if (EQUITY_BUCKET.has(u.symbol)) openEquityCount++;
     }
   }
 

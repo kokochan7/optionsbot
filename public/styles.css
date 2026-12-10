@@ -613,6 +613,41 @@ body {
   font-weight: 600;
 }
 
+.exp-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pnl-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.tp-track {
+  width: 92px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.tp-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 220ms ease;
+}
+
+.tp-fill.tp-pos {
+  background: var(--accent-green);
+}
+
+.tp-fill.tp-neg {
+  background: var(--accent-red);
+}
+
 /* Config Form */
 .config-form {
   flex: 1 1 auto;

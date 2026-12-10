@@ -46,6 +46,7 @@ export interface BotConfig {
   take_profit_pct: number;
   stop_loss_multiple: number;
   max_open_spreads: number;
+  max_equity_spreads: number;
   max_risk_per_trade_pct: number;
   max_buying_power_pct: number;
   kelly_fraction: number;

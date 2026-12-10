@@ -352,6 +352,13 @@
       return;
     }
 
+    const simOffsetDays =
+      state.broker_mode === "simulator" ? Number(state.account.sim_day_offset || 0) : 0;
+    const refNowMs = Date.now() + simOffsetDays * 86_400_000;
+    const tpTargetPct = Math.max(1, Number(state.config.take_profit_pct || 0.5) * 100);
+    const slTargetPct = Math.max(10, Number(state.config.stop_loss_multiple || 2.0) * 100);
+    const manageDte = Number(state.config.manage_dte || 21);
+
     body.innerHTML = active
       .map((s) => {
         const pnlPct =
@@ -359,6 +366,32 @@
             ? ((s.entry_credit - s.current_mark) / s.entry_credit) * 100
             : 0;
         const pnlClass = s.unrealized_pnl >= 0 ? "pnl-pos" : "pnl-neg";
+        const expMs = Date.parse(`${s.expiration}T20:00:00Z`);
+        const dte = Number.isFinite(expMs)
+          ? Math.max(0, Math.round((expMs - refNowMs) / 86_400_000))
+          : null;
+        const dtePillClass =
+          dte === null
+            ? "pill-neutral"
+            : dte <= 5
+            ? "pill-negative"
+            : dte <= manageDte + 3
+            ? "pill-warn"
+            : "pill-neutral";
+        const dteBadge =
+          dte !== null
+            ? `<span class="pill ${dtePillClass}" title="Days to expiration (auto-manage at ${manageDte} DTE)">${dte}d</span>`
+            : "";
+
+        const progressRatio =
+          pnlPct >= 0
+            ? Math.min(100, Math.max(0, (pnlPct / tpTargetPct) * 100))
+            : Math.min(100, Math.max(0, (Math.abs(pnlPct) / slTargetPct) * 100));
+        const barTitle =
+          pnlPct >= 0
+            ? `${Math.round(progressRatio)}% of ${tpTargetPct.toFixed(0)}% take-profit target`
+            : `${Math.round(progressRatio)}% toward ${slTargetPct.toFixed(0)}% stop-loss`;
+
         const w = workingBySpread.get(s.id);
         let statusBadge = '<span class="pill pill-positive">OPEN</span>';
         if (s.status === "pending_open") {
@@ -375,11 +408,16 @@
         return `
           <tr>
             <td class="mono"><strong>${escapeHtml(spreadLabel(s))}</strong></td>
-            <td class="mono">${escapeHtml(s.expiration)}</td>
+            <td class="mono"><span class="exp-cell">${escapeHtml(s.expiration)}${dteBadge}</span></td>
             <td class="num">${s.quantity}</td>
             <td class="num">$${Number(s.entry_credit).toFixed(2)}</td>
             <td class="num">$${Number(s.current_mark).toFixed(2)}</td>
-            <td class="num ${pnlClass}">${fmtMoney(s.unrealized_pnl, true)} (${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(0)}%)</td>
+            <td class="num">
+              <div class="pnl-cell" title="${escapeHtml(barTitle)}">
+                <span class="${pnlClass}">${fmtMoney(s.unrealized_pnl, true)} (${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(0)}%)</span>
+                <div class="tp-track"><div class="tp-fill ${pnlPct >= 0 ? "tp-pos" : "tp-neg"}" style="width:${progressRatio.toFixed(0)}%"></div></div>
+              </div>
+            </td>
             <td class="num">${fmtMoney(s.max_loss)}</td>
             <td class="num hide-sm">Δ ${Number(s.net_delta).toFixed(1)} / Θ ${Number(s.net_theta).toFixed(1)}</td>
             <td>${statusBadge}</td>
@@ -435,6 +473,7 @@
     $("cfg-tp-pct").value = cfg.take_profit_pct;
     $("cfg-sl-mult").value = cfg.stop_loss_multiple;
     $("cfg-max-spreads").value = cfg.max_open_spreads;
+    $("cfg-max-eq-spreads").value = cfg.max_equity_spreads;
     $("cfg-max-risk-pct").value = cfg.max_risk_per_trade_pct;
     $("cfg-max-bp-pct").value = cfg.max_buying_power_pct;
     $("cfg-daily-loss").value = cfg.daily_loss_limit_pct;
@@ -759,6 +798,7 @@
       take_profit_pct: Number($("cfg-tp-pct").value),
       stop_loss_multiple: Number($("cfg-sl-mult").value),
       max_open_spreads: Number($("cfg-max-spreads").value),
+      max_equity_spreads: Number($("cfg-max-eq-spreads").value),
       max_risk_per_trade_pct: Number($("cfg-max-risk-pct").value),
       max_buying_power_pct: Number($("cfg-max-bp-pct").value),
       daily_loss_limit_pct: Number($("cfg-daily-loss").value),

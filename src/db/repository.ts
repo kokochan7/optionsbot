@@ -27,6 +27,7 @@ export const DEFAULT_CONFIG: Omit<BotConfig, "updated_at"> = {
   take_profit_pct: 0.5,
   stop_loss_multiple: 2.0,
   max_open_spreads: 4,
+  max_equity_spreads: 2,
   max_risk_per_trade_pct: 0.03,
   max_buying_power_pct: 0.4,
   kelly_fraction: 0.25,
@@ -62,6 +63,7 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       take_profit_pct REAL NOT NULL DEFAULT 0.50,
       stop_loss_multiple REAL NOT NULL DEFAULT 2.0,
       max_open_spreads INTEGER NOT NULL DEFAULT 4,
+      max_equity_spreads INTEGER NOT NULL DEFAULT 2,
       max_risk_per_trade_pct REAL NOT NULL DEFAULT 0.03,
       max_buying_power_pct REAL NOT NULL DEFAULT 0.40,
       kelly_fraction REAL NOT NULL DEFAULT 0.25,
@@ -172,6 +174,14 @@ export async function ensureSchema(db: D1Database): Promise<void> {
   ];
 
   await db.batch(statements.map((sql) => db.prepare(sql)));
+  // Safe idempotent column migration for existing D1 deployments
+  try {
+    await db
+      .prepare("ALTER TABLE bot_config ADD COLUMN max_equity_spreads INTEGER NOT NULL DEFAULT 2")
+      .run();
+  } catch {
+    // Column already exists
+  }
   schemaInitialized = true;
 }
 
@@ -220,6 +230,10 @@ export async function getConfig(db: D1Database): Promise<BotConfig> {
     take_profit_pct: Number(row.take_profit_pct),
     stop_loss_multiple: Number(row.stop_loss_multiple),
     max_open_spreads: Number(row.max_open_spreads),
+    max_equity_spreads:
+      row.max_equity_spreads !== undefined && row.max_equity_spreads !== null
+        ? Number(row.max_equity_spreads)
+        : DEFAULT_CONFIG.max_equity_spreads,
     max_risk_per_trade_pct: Number(row.max_risk_per_trade_pct),
     max_buying_power_pct: Number(row.max_buying_power_pct),
     kelly_fraction: Number(row.kelly_fraction),
@@ -271,6 +285,10 @@ export async function saveConfig(
   merged.take_profit_pct = Math.max(0.1, Math.min(0.95, Number(merged.take_profit_pct)));
   merged.stop_loss_multiple = Math.max(0.5, Math.min(5.0, Number(merged.stop_loss_multiple)));
   merged.max_open_spreads = Math.max(1, Math.min(20, Math.round(merged.max_open_spreads)));
+  merged.max_equity_spreads = Math.max(
+    1,
+    Math.min(merged.max_open_spreads, Math.round(merged.max_equity_spreads))
+  );
   merged.max_risk_per_trade_pct = Math.max(0.005, Math.min(0.15, Number(merged.max_risk_per_trade_pct)));
   merged.max_buying_power_pct = Math.max(0.05, Math.min(0.8, Number(merged.max_buying_power_pct)));
   merged.kelly_fraction = Math.max(0.05, Math.min(0.5, Number(merged.kelly_fraction)));
@@ -284,9 +302,9 @@ export async function saveConfig(
         id, bot_enabled, strategy_type, underlyings_json, min_dte, max_dte, manage_dte,
         target_delta, spread_width, min_vrp_edge, min_iv_rank, min_credit_pct_width,
         max_leg_spread_dollars, take_profit_pct, stop_loss_multiple, max_open_spreads,
-        max_risk_per_trade_pct, max_buying_power_pct, kelly_fraction, daily_loss_limit_pct,
-        order_walk_step, max_walk_attempts, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        max_equity_spreads, max_risk_per_trade_pct, max_buying_power_pct, kelly_fraction,
+        daily_loss_limit_pct, order_walk_step, max_walk_attempts, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         bot_enabled=excluded.bot_enabled,
         strategy_type=excluded.strategy_type,
@@ -303,6 +321,7 @@ export async function saveConfig(
         take_profit_pct=excluded.take_profit_pct,
         stop_loss_multiple=excluded.stop_loss_multiple,
         max_open_spreads=excluded.max_open_spreads,
+        max_equity_spreads=excluded.max_equity_spreads,
         max_risk_per_trade_pct=excluded.max_risk_per_trade_pct,
         max_buying_power_pct=excluded.max_buying_power_pct,
         kelly_fraction=excluded.kelly_fraction,
@@ -327,6 +346,7 @@ export async function saveConfig(
       merged.take_profit_pct,
       merged.stop_loss_multiple,
       merged.max_open_spreads,
+      merged.max_equity_spreads,
       merged.max_risk_per_trade_pct,
       merged.max_buying_power_pct,
       merged.kelly_fraction,

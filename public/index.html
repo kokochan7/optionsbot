@@ -285,6 +285,11 @@
               </label>
 
               <label class="field">
+                <span>Max Equity Spreads</span>
+                <input id="cfg-max-eq-spreads" name="max_equity_spreads" type="number" min="1" max="20" step="1" required />
+              </label>
+
+              <label class="field">
                 <span>Max Risk / Trade (%)</span>
                 <input id="cfg-max-risk-pct" name="max_risk_per_trade_pct" type="number" min="0.005" max="0.15" step="0.005" required />
               </label>
@@ -391,7 +396,7 @@
     </main>
 
     <footer class="app-footer">
-      <span id="app-version" class="mono">OptionsBot v0.3.2 · Worker API</span>
+      <span id="app-version" class="mono">OptionsBot v0.3.3 · Worker API</span>
       <span id="app-synced-at" class="mono">Auto-refresh 60s · Synced --</span>
     </footer>
   </div>

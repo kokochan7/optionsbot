@@ -35,7 +35,7 @@
   // Valid BROKER_MODE values:
   //   "simulator" | "tradier_sandbox" | "alpaca_paper" | "tradier_live" | "alpaca_live"
   "vars": {
-    "BROKER_MODE": "simulator",
+    "BROKER_MODE": "alpaca_paper",
     "ALLOW_LIVE_TRADING": "false",
     "REQUIRE_AUTH": "false"
   }
